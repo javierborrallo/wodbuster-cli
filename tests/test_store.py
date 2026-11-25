@@ -284,3 +284,9 @@ def test_prepare_unwritable_directory(tmp_path):
         assert exc.value.__context__ is None
     finally:
         cfg.chmod(0o700)
+
+
+def test_empty_auth_refused(path):
+    put(path, raw(auth=""))
+    with pytest.raises(ConfigError):
+        store.read(path)

@@ -34,19 +34,24 @@ REQUIRED_HEADERS = {
 class _ServerRunner:
     """Run web.serve in a thread and expose the announced URL and outcome."""
 
-    def __init__(self, submit, *, open_url=None, timeout=5.0):
+    def __init__(self, submit, *, open_url=None, timeout=5.0, on_announce=None):
         self.submit = submit
+        self.on_announce = on_announce or (lambda _url: None)
         self.open_url = open_url or (lambda _url: None)
         self.timeout = timeout
         self.urls: queue.Queue[str] = queue.Queue()
         self.errors: list[BaseException] = []
         self._thread = threading.Thread(target=self._run, daemon=True)
 
+    def _announce(self, url: str) -> None:
+        self.on_announce(url)
+        self.urls.put(url)
+
     def _run(self) -> None:
         try:
             web.serve(
                 self.submit,
-                announce=self.urls.put,
+                announce=self._announce,
                 open_url=self.open_url,
                 timeout=self.timeout,
             )
@@ -279,6 +284,136 @@ def test_one_submission():
     assert "Logged in" in first_result[0].text
     assert runner.join() is None
     assert len(calls) == 1
+
+
+def test_claim_allows_one_submission(monkeypatch):
+    # Both requests pass the first check, so only try_claim can refuse the second.
+    monkeypatch.setattr(web._State, "is_closed", lambda self: False)
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[Credentials] = []
+
+    def slow_first(creds):
+        calls.append(creds)
+        if len(calls) == 1:
+            entered.set()
+            release.wait(timeout=5.0)
+
+    runner = _ServerRunner(slow_first)
+    url = runner.start()
+    data = {"box": BOX, "email": EMAIL, "password": PASSWORD}
+    t = threading.Thread(target=lambda: _post_form(url, data), daemon=True)
+    t.start()
+    assert entered.wait(timeout=5.0)
+    try:
+        second = _post_form(url, data)
+    finally:
+        release.set()
+        t.join(timeout=5.0)
+    assert second.status_code == 410
+    assert runner.join() is None
+    assert len(calls) == 1
+
+
+def test_claim_after_timeout_is_refused():
+    state = web._State()
+    assert state.await_outcome(0.01) is True
+    assert state.try_claim() is False
+
+
+class _Notifier:
+    """Wake every waiter of a state until the block ends."""
+
+    def __init__(self, state):
+        self._state = state
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        while not self._stop.wait(0.01):
+            with self._state._cond:
+                self._state._cond.notify_all()
+
+    def __enter__(self):
+        self._thread.start()
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join(timeout=5.0)
+
+
+def test_spurious_wakeup_is_not_a_timeout():
+    state = web._State()
+    outcomes: list[bool] = []
+    waiter = threading.Thread(target=lambda: outcomes.append(state.await_outcome(5.0)), daemon=True)
+    waiter.start()
+    with _Notifier(state):
+        time.sleep(0.2)
+        assert outcomes == []
+    assert state.try_claim()
+    state.finish(None)
+    waiter.join(timeout=5.0)
+    assert outcomes == [False]
+
+
+def test_spurious_wakeups_keep_the_deadline():
+    state = web._State()
+    start = time.monotonic()
+    with _Notifier(state):
+        assert state.await_outcome(0.3) is True
+    assert 0.3 <= time.monotonic() - start < 2.0
+
+
+@pytest.mark.parametrize("bad", ["box=%FF", "email=%C3%28", "password=%ED%A0%80"])
+def test_bad_percent_encoding_keeps_the_submission(bad):
+    received: list[Credentials] = []
+    runner = _ServerRunner(received.append)
+    url = runner.start()
+    origin, _ = _origin_and_host(url)
+    good = {"box": BOX, "email": EMAIL, "password": PASSWORD}
+    name = bad.split("=")[0]
+    body = "&".join([bad, *(f"{k}={v}" for k, v in good.items() if k != name)])
+    with httpx.Client(trust_env=False, timeout=5.0) as client:
+        resp = client.post(url, content=body, headers={
+            "Origin": origin, "Content-Type": "application/x-www-form-urlencoded"})
+    assert resp.status_code == 400
+    assert received == []
+    assert _post_form(url, good).status_code == 200
+    assert runner.join() is None
+    assert len(received) == 1
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_non_ascii_path(method):
+    runner = _ServerRunner(lambda _c: None)
+    url = runner.start()
+    parts = urlsplit(url)
+    status, headers, _ = _raw_http(
+        "127.0.0.1", parts.port,
+        f"{method} /".encode() + b"\xc3\xb1\xff" + (
+            f" HTTP/1.1\r\nHost: {parts.netloc}\r\nOrigin: http://{parts.netloc}\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n").encode())
+    assert status == 404
+    for name, value in REQUIRED_HEADERS.items():
+        assert headers[name] == value
+    assert _post_form(url, {"box": BOX, "email": EMAIL, "password": PASSWORD}).status_code == 200
+    assert runner.join() is None
+
+
+def test_huge_content_length():
+    runner = _ServerRunner(lambda _c: None)
+    url = runner.start()
+    parts = urlsplit(url)
+    status, headers, _ = _raw_http(
+        "127.0.0.1", parts.port,
+        (f"POST {parts.path} HTTP/1.1\r\nHost: {parts.netloc}\r\nOrigin: http://{parts.netloc}\r\n"
+         f"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {'9' * 5000}\r\n"
+         "Connection: close\r\n\r\n").encode())
+    assert status == 413
+    for name, value in REQUIRED_HEADERS.items():
+        assert headers[name] == value
+    assert _post_form(url, {"box": BOX, "email": EMAIL, "password": PASSWORD}).status_code == 200
+    assert runner.join() is None
 
 
 @pytest.mark.parametrize(
@@ -514,22 +649,17 @@ def test_headers():
 def test_open_url_fails():
     events: list[tuple[str, str]] = []
     received: list[Credentials] = []
-
-    def announce(url):
-        events.append(("announce", url))
+    opened = threading.Event()
 
     def broken_open(url):
         events.append(("open", url))
+        opened.set()
         raise OSError("no browser")
 
-    runner = _ServerRunner(received.append, open_url=broken_open)
-    with pytest.MonkeyPatch.context():
-        runner._thread = threading.Thread(
-            target=lambda: web.serve(received.append, announce=lambda u: (announce(u), runner.urls.put(u)),
-                                     open_url=broken_open, timeout=5.0),
-            daemon=True,
-        )
-        url = runner.start()
+    runner = _ServerRunner(received.append, open_url=broken_open,
+                           on_announce=lambda url: events.append(("announce", url)))
+    url = runner.start()
+    assert opened.wait(timeout=5.0)
 
     assert events == [("announce", url), ("open", url)]
     assert _post_form(url, {"box": BOX, "email": EMAIL, "password": PASSWORD}).status_code == 200
@@ -566,6 +696,19 @@ def test_ctrl_c_closes_server():
     with pytest.raises(OSError):
         with socket.create_connection(("127.0.0.1", port), timeout=1.0):
             pass
+
+
+def test_open_browser_hides_variables(monkeypatch):
+    calls = []
+    monkeypatch.setattr(web.subprocess, "Popen", lambda cmd, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("WODBUSTER_PASSWORD", PASSWORD)
+    monkeypatch.setenv("WODBUSTER_WBAUTH", "x")
+    web.open_browser("http://127.0.0.1:1234/k")
+    child = calls[0]["env"]
+    assert child["DISPLAY"] == ":0"
+    assert [name for name in child if name.startswith("WODBUSTER_")] == []
 
 
 def test_open_browser(monkeypatch):

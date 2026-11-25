@@ -138,3 +138,8 @@ def test_make_session_neutral_names(args, name):
     with pytest.raises(ConfigError) as exc:
         make_session(*args)
     assert name in str(exc.value) and "WODBUSTER_" not in str(exc.value)
+
+
+def test_make_session_empty_auth():
+    with pytest.raises(ConfigError):
+        make_session(BASE, "", IDU)

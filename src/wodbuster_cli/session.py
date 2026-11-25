@@ -68,6 +68,8 @@ def make_session(base_url: str, auth: str, idu: str) -> Session:
 def _build(base_url: str, auth: str, idu: str, names: tuple[str, str, str]) -> Session:
     url_name, auth_name, idu_name = names
     base_url = _base_url(base_url, url_name)
+    if not auth:
+        raise ConfigError(f"{auth_name} is missing or empty")
     if AUTH_FORBIDDEN.search(auth):
         raise ConfigError(f"{auth_name} has a forbidden character")
     if not IDU_PATTERN.fullmatch(idu):

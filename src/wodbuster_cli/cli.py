@@ -28,7 +28,7 @@ DEFAULT_TZ = "Europe/Madrid"
 DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 TIME_PATTERN = re.compile(r"\d{2}:\d{2}", re.ASCII)
 SECONDS_PER_DAY = 86400
-INVALID_CHOICE = "invalid choice"
+VALUE_MARKERS = ("invalid choice", "ignored explicit argument")
 UNKNOWN_MESSAGE = "The result is unknown. Check the platform before trying again."
 
 EXIT_OK = 0
@@ -102,13 +102,15 @@ class _Parser(argparse.ArgumentParser):
         self._out = out
 
     def print_help(self, file: TextIO | None = None) -> None:
-        super().print_help(self._out)
+        if self._out is not None:
+            super().print_help(self._out)
 
     def error(self, message: str) -> Any:
         if message.startswith("unrecognized arguments"):
             message = "unrecognized arguments"
-        elif INVALID_CHOICE in message:
-            message = message[:message.index(INVALID_CHOICE) + len(INVALID_CHOICE)]
+        ends = [message.index(marker) + len(marker) for marker in VALUE_MARKERS if marker in message]
+        if ends:
+            message = message[:min(ends)]
         raise UsageError(message)
 
     def exit(self, status: int = 0, message: str | None = None) -> Any:
@@ -140,7 +142,7 @@ def _class_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("activity", metavar="ACTIVITY", help="class name")
 
 
-def build_parser(out: TextIO) -> argparse.ArgumentParser:
+def build_parser(out: TextIO | None) -> argparse.ArgumentParser:
     parser = _Parser(prog="wodbuster", out=out, description=DESCRIPTION, epilog=EPILOG,
                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
@@ -165,13 +167,20 @@ def build_parser(out: TextIO) -> argparse.ArgumentParser:
     return parser
 
 
-def emit(out: TextIO, body: Mapping[str, Any]) -> None:
-    out.write(json.dumps(body, ensure_ascii=False) + "\n")
+def emit(out: TextIO | None, body: Mapping[str, Any]) -> None:
+    if out is None:
+        raise OSError("the output stream is closed")
+    out.write(json.dumps(body, ensure_ascii=True) + "\n")
     out.flush()
 
 
-def emit_error(err: TextIO, code: str, message: str, **extra: Any) -> None:
-    emit(err, {"error": {"code": code, "message": message, **extra}})
+def emit_error(err: TextIO | None, code: str, message: str, **extra: Any) -> bool:
+    """Write one error. Return False when the stream is closed or the write fails."""
+    try:
+        emit(err, {"error": {"code": code, "message": message, **extra}})
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _class_json(c: GymClass) -> dict[str, Any]:
@@ -234,7 +243,7 @@ def _utc_now() -> datetime:
 class _Run:
     """One command run. It records whether a write started."""
 
-    def __init__(self, env: Mapping[str, str], out: TextIO, err: TextIO, now: Callable[[], datetime],
+    def __init__(self, env: Mapping[str, str], out: TextIO | None, err: TextIO | None, now: Callable[[], datetime],
                  terminal: credentials.Terminal, endpoints: Endpoints,
                  open_url: Callable[[str], object], web_timeout: float) -> None:
         self.env = env
@@ -265,17 +274,21 @@ class _Run:
             raise UsageError("--web cannot be combined with --box, --email-file, --password-file or --no-remember")
         moment = self.now()
         zone = _zone(self.env)
-        path = store.session_path(self.env)
-        store.prepare(path)
         if args.web:
-            return self._web_login(path, zone)
+            return self._web_login(self._prepared_path(), zone)
         collected = credentials.collect(args, self.env, self.terminal)
+        path = self._prepared_path()
         saved = platform_login.login(
             collected.box, collected.email, collected.password, collected.remember,
             today=moment.astimezone(zone).date(), endpoints=self.endpoints)
         store.save(path, saved)
         emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, moment)})
         return EXIT_OK
+
+    def _prepared_path(self) -> Path:
+        path = store.session_path(self.env)
+        store.prepare(path)
+        return path
 
     def _web_login(self, path: Path, zone: ZoneInfo) -> int:
         saved_box: list[store.SavedSession] = []
@@ -288,8 +301,13 @@ class _Run:
             saved_box.append(saved)
 
         def announce(url: str) -> None:
-            self.err.write(f"{url}\n")
-            self.err.flush()
+            if self.err is None:
+                return
+            try:
+                self.err.write(f"{url}\n")
+                self.err.flush()
+            except (OSError, ValueError):
+                pass
 
         web.serve(submit, announce=announce, open_url=self.open_url, timeout=self.web_timeout)
         saved = saved_box[0]
@@ -320,7 +338,7 @@ class _Run:
             return _exit_of_result(result)
 
 
-def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, stdin: TextIO,
+def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO | None, err: TextIO | None, stdin: TextIO | None,
          now: Callable[[], datetime] = _utc_now, terminal: credentials.Terminal | None = None,
          endpoints: Endpoints = PLATFORM, open_url: Callable[[str], object] = web.open_browser,
          web_timeout: float = 600.0) -> int:
@@ -334,7 +352,9 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, 
         return stop.status
     except BookingError as error:
         extra = {"attempts_left": error.attempts_left} if isinstance(error, LoginRejected) else {}
-        emit_error(err, error.code, str(error), **extra)
+        reported = emit_error(err, error.code, str(error), **extra)
+        if run.write_started and not reported:
+            return EXIT_UNKNOWN
         return _exit_of_error(error)
     except (Exception, KeyboardInterrupt) as error:
         interrupted = isinstance(error, KeyboardInterrupt)
@@ -346,5 +366,23 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, 
         return EXIT_PLATFORM
 
 
+def _discard_unwritten(stream: TextIO | None) -> None:
+    """Flush the stream. On failure, send its pending text to the null device."""
+    if stream is None:
+        return
+    try:
+        stream.flush()
+    except (OSError, ValueError):
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, stream.fileno())
+            os.close(null)
+        except (OSError, ValueError):
+            pass
+
+
 def entry() -> None:
-    sys.exit(main(sys.argv[1:], os.environ, sys.stdout, sys.stderr, sys.stdin))
+    status = main(sys.argv[1:], os.environ, sys.stdout, sys.stderr, sys.stdin)
+    _discard_unwritten(sys.stdout)
+    _discard_unwritten(sys.stderr)
+    sys.exit(status)

@@ -77,10 +77,11 @@ def test_list_empty_day(platform):
     assert code == 0 and one_json(out)["classes"] == []
 
 
-def test_non_ascii_not_escaped(platform):
-    platform.add_class(DAY, AT, "Niños")
+def test_non_ascii_escaped(platform):
+    platform.add_class(DAY, AT, "Ni\u00f1os")
     _, out, _ = run(["list", "2026-11-25"], env_of(platform))
-    assert "Niños" in out
+    assert out.isascii()
+    assert one_json(out)["classes"][0]["activity"] == "Ni\u00f1os"
 
 
 def test_today_zone(platform):
@@ -295,6 +296,26 @@ def test_invalid_choice_not_echoed(argv):
     assert "TOPSECRET" not in err
 
 
+@pytest.mark.parametrize("argv", [
+    ["auth", "login", "--web=TOPSECRET"], ["auth", "login", "--no-remember=TOPSECRET"],
+    ["cancel", "--accept-losing-spot=TOPSECRET"], ["--help=TOPSECRET"],
+    ["auth", "login", "--help=TOPSECRET"], ["auth", "login", "--web=TOPSECRET invalid choice"],
+    ["TOPSECRET ignored explicit argument"],
+])
+def test_flag_value_not_echoed(argv):
+    code, out, err = run(argv, {})
+    assert code == 2 and out == ""
+    assert error_of(err)["code"] == "usage_error"
+    assert "TOPSECRET" not in err
+
+
+@pytest.mark.parametrize("argv", [
+    [], ["list"], ["book"], ["cancel"], ["auth"], ["auth", "login"], ["auth", "status"]])
+def test_help_is_ascii(argv):
+    code, out, _ = run([*argv, "--help"], {})
+    assert code == 0 and out.isascii()
+
+
 # Terminal login
 
 EMAIL = "member@example.test"
@@ -486,7 +507,43 @@ def test_auth_login_unwritable_directory_sends_nothing(tmp_path, platform):
         cfg.chmod(0o700)
 
 
+def test_auth_login_collects_before_session_path(platform):
+    code, out, err = run(["auth", "login"], {}, endpoints=platform.login_endpoints())
+    assert code == 2 and out == "" and error_of(err)["code"] == "usage_error"
+    assert platform.login_requests == []
+
+
+def test_auth_login_collects_before_prepare(tmp_path, platform):
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    code, _, _ = run(["auth", "login"], env, endpoints=platform.login_endpoints())
+    assert code == 2
+    assert not (tmp_path / "cfg").exists()
+
+
+@pytest.mark.parametrize("argv", [["auth", "login"], ["auth", "login", "--web"]])
+def test_auth_login_zone_checked_first(platform, argv):
+    opened: list[str] = []
+    code, _, err = run(argv, {"WODBUSTER_TZ": "Nowhere/City"}, endpoints=platform.login_endpoints(),
+                       open_url=opened.append)
+    assert code == 3 and "WODBUSTER_TZ" in error_of(err)["message"]
+    assert opened == [] and platform.login_requests == []
+
+
 # Web login
+
+
+class _BrokenErr(io.StringIO):
+    def write(self, s):
+        raise BrokenPipeError
+
+
+@pytest.mark.parametrize("err", [None, _BrokenErr()])
+def test_web_without_stderr(tmp_path, platform, err):
+    opened: list[str] = []
+    code = cli.main(["auth", "login", "--web"], {"XDG_CONFIG_HOME": str(tmp_path / "cfg")},
+                    io.StringIO(), err, io.StringIO(""), real_now,
+                    endpoints=platform.login_endpoints(), open_url=opened.append, web_timeout=0.1)
+    assert code == 3 and len(opened) == 1
 
 
 class _WatchingErr(io.StringIO):

@@ -5,6 +5,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,9 +45,11 @@ def open_browser(url: str) -> None:
         command = ["open", url]
     if command is None:
         return
+    child_env = {name: value for name, value in os.environ.items() if not name.startswith("WODBUSTER_")}
     try:
         subprocess.Popen(
             command,
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -153,8 +156,12 @@ class _State:
     def await_outcome(self, timeout: float) -> bool:
         """Wait for submission or timeout, then wait for completion."""
         with self._cond:
-            if not self.submitted:
-                self._cond.wait(timeout=timeout)
+            deadline = time.monotonic() + timeout
+            while not self.submitted and not self.timed_out:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
             if not self.submitted:
                 self.timed_out = True
                 return True
@@ -233,7 +240,8 @@ class _Handler(BaseHTTPRequestHandler):
         if hosts[0] != self.server.expected_host:
             self._send_text(403, "forbidden host")
             return False
-        if not secrets.compare_digest(self.path, self.server.expected_path):
+        requested = self.path.encode("utf-8", "surrogateescape")
+        if not secrets.compare_digest(requested, self.server.expected_path.encode("ascii")):
             self._send_text(404, "not found")
             return False
         return True
@@ -254,7 +262,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not raw_length or not (raw_length.isascii() and raw_length.isdigit()):
             self._send_text(400, "bad content-length")
             return None
-        length = int(raw_length)
+        digits = raw_length.lstrip("0") or "0"
+        if len(digits) > len(str(MAX_BODY_BYTES)):
+            self._send_text(413, "body too large")
+            return None
+        length = int(digits)
         if length > MAX_BODY_BYTES:
             self._send_text(413, "body too large")
             return None
@@ -304,7 +316,14 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.state.is_closed():
             self._send_text(410, "gone")
             return
-        fields = parse_qs(body_text, keep_blank_values=True)
+        fields: dict[str, list[str]] | None = None
+        try:
+            fields = parse_qs(body_text, keep_blank_values=True, errors="strict")
+        except ValueError:
+            fields = None
+        if fields is None:
+            self._send_text(400, "body is not valid UTF-8")
+            return
         raw_box = fields.get("box", [""])[0]
         raw_email = fields.get("email", [""])[0]
         password = fields.get("password", [""])[0]

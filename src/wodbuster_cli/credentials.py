@@ -45,13 +45,18 @@ class Terminal(Protocol):
 class StreamTerminal:
     """Prompts on one stream and reads answers from another."""
 
-    def __init__(self, stdin: TextIO, err: TextIO) -> None:
+    def __init__(self, stdin: TextIO | None, err: TextIO | None) -> None:
         self._stdin = stdin
         self._err = err
 
     @property
     def interactive(self) -> bool:
-        return bool(self._stdin.isatty() and self._err.isatty())
+        if self._stdin is None or self._err is None:
+            return False
+        try:
+            return bool(self._stdin.isatty() and self._err.isatty())
+        except (OSError, ValueError):
+            return False
 
     def _line(self) -> str:
         line = self._stdin.readline()
