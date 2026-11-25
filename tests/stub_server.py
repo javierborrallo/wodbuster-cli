@@ -141,6 +141,7 @@ class StubServer:
         self.login_mode = LoginMode.OK
         self.login_posts: list[dict[str, str]] = []
         self.login_requests: list[tuple[str, str]] = []
+        self.login_headers: list[dict[str, str]] = []
         self.user_agents: list[str] = []
         self.redirect_target = "http://127.0.0.1:1/"
         self.stub_page_marker = "STUB_PAGE_MARKER"
@@ -397,8 +398,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _record_login_request(self, method: str, path: str) -> None:
         stub = self.server.stub
+        headers = {k.lower(): v for k, v in self.headers.items()}
         with stub._lock:
             stub.login_requests.append((method, path))
+            stub.login_headers.append(headers)
             stub.user_agents.append(self.headers.get("User-Agent", ""))
 
     def do_GET(self) -> None:

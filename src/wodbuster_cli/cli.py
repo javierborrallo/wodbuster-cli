@@ -255,6 +255,7 @@ class _Run:
         moment = self.now()
         zone = _zone(self.env)
         path = store.session_path(self.env)
+        store.prepare(path)
         collected = credentials.collect(args, self.env, self.terminal)
         saved = platform_login.login(
             collected.box, collected.email, collected.password, collected.remember,

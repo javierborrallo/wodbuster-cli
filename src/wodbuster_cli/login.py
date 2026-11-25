@@ -215,14 +215,15 @@ def _send_step(
     url: str,
     allowed: Callable[[str], bool],
     data: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> httpx.Response:
     """Send one GET or POST request and follow allowed redirects as GET."""
     if not allowed(url):
         raise UnexpectedResponse("request target is not allowed")
     if method == "POST":
-        response = _perform(lambda: client.post(url, data=data))
+        response = _perform(lambda: client.post(url, data=data, headers=headers))
     else:
-        response = _perform(lambda: client.get(url))
+        response = _perform(lambda: client.get(url, headers=headers))
     for _ in range(MAX_REDIRECTS):
         _check_challenge(response)
         if response.status_code not in REDIRECT_CODES:
@@ -309,7 +310,7 @@ def _post_form(
         raise UnexpectedResponse("form action is not allowed")
     payload = dict(form.hidden)
     payload.update(extra)
-    return _send_step(client, "POST", target, allowed, payload)
+    return _send_step(client, "POST", target, allowed, payload, headers={"Referer": page_url})
 
 
 def _extract_idu(html: str) -> str:

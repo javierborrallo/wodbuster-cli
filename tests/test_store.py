@@ -227,3 +227,60 @@ def test_expired_file(path, delta):
 def test_repr_has_no_secret():
     text = repr(make()) + repr(Resolved(Session(BASE, AUTH, IDU), "file", None))
     assert AUTH not in text and IDU not in text and BASE not in text
+
+
+def test_prepare_creates_dir_and_removes_temp_file(path):
+    old = os.umask(0)
+    try:
+        store.prepare(path)
+    finally:
+        os.umask(old)
+    assert path.parent.is_dir()
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert list(path.parent.iterdir()) == []
+    assert not path.exists()
+
+
+def test_prepare_keeps_existing_session_untouched(path):
+    put(path, b"existing-session-bytes")
+    store.prepare(path)
+    assert path.read_bytes() == b"existing-session-bytes"
+    assert [p.name for p in path.parent.iterdir()] == ["session.json"]
+
+
+def test_prepare_existing_directory_set_to_0700(path):
+    path.parent.mkdir(mode=0o755)
+    path.parent.chmod(0o755)
+    store.prepare(path)
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+def test_prepare_refuses_symlink_and_file_directory(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(ConfigError) as exc:
+        store.prepare(link / "session.json")
+    assert exc.value.__context__ is None
+    assert list(real.iterdir()) == []
+
+    regular = tmp_path / "file"
+    regular.write_text("x")
+    with pytest.raises(ConfigError) as exc:
+        store.prepare(regular / "session.json")
+    assert exc.value.__context__ is None
+
+
+def test_prepare_unwritable_directory(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses directory permissions")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    cfg.chmod(0o500)
+    try:
+        with pytest.raises(ConfigError) as exc:
+            store.prepare(cfg / "wodbuster-cli" / "session.json")
+        assert exc.value.__context__ is None
+    finally:
+        cfg.chmod(0o700)

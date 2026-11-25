@@ -53,8 +53,50 @@ def session_path(env: Mapping[str, str]) -> Path:
     raise ConfigError("no usable configuration directory: set HOME or XDG_CONFIG_HOME to an absolute path")
 
 
+def prepare(path: Path) -> None:
+    """Ensure the session directory is private and writable."""
+    problem = _prepare_dir(path.parent)
+    if problem is not None:
+        raise ConfigError(problem)
+
+
+def _prepare_dir(directory: Path) -> str | None:
+    """Create and test the session directory with a temporary file."""
+    if directory.is_symlink():
+        return "the session directory is a symbolic link"
+    descriptor: int | None = None
+    temporary: str | None = None
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if directory.is_symlink() or not directory.is_dir():
+            return "the session directory is not a directory"
+        directory.chmod(0o700)
+        descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".session-", suffix=".tmp")
+        os.close(descriptor)
+        descriptor = None
+        os.unlink(temporary)
+        temporary = None
+    except OSError:
+        return "the session directory cannot be written"
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+    return None
+
+
 def save(path: Path, saved: SavedSession) -> None:
     """Write the session file atomically with mode 0600 in a directory with mode 0700."""
+    if saved.expires is not None and saved.expires.utcoffset() is None:
+        raise ConfigError("the expiry has no time zone")
+    prepare(path)
     problem = _write(path, saved)
     if problem is not None:
         raise ConfigError(problem)
@@ -62,11 +104,6 @@ def save(path: Path, saved: SavedSession) -> None:
 
 def _write(path: Path, saved: SavedSession) -> str | None:
     expires = saved.expires
-    if expires is not None and expires.utcoffset() is None:
-        return "the expiry has no time zone"
-    directory = path.parent
-    if directory.is_symlink():
-        return "the session directory is a symbolic link"
     document = {
         "base_url": saved.session.base_url,
         "auth": saved.session.auth,
@@ -76,11 +113,7 @@ def _write(path: Path, saved: SavedSession) -> str | None:
     text = json.dumps(document)
     temporary = None
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if directory.is_symlink() or not directory.is_dir():
-            return "the session directory is not a directory"
-        directory.chmod(0o700)
-        descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".session-", suffix=".tmp")
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".session-", suffix=".tmp")
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()

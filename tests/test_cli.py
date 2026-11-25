@@ -1,6 +1,7 @@
 import getpass
 import io
 import json
+import os
 import stat
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -461,3 +462,21 @@ def test_no_password_option(platform, argv):
     code, out, err = run(argv, {}, endpoints=platform.login_endpoints())
     assert code == 2 and out == "" and error_of(err)["code"] == "usage_error"
     assert platform.login_requests == []
+
+
+def test_auth_login_unwritable_directory_sends_nothing(tmp_path, platform):
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses directory permissions")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    cfg.chmod(0o500)
+    try:
+        env = {"XDG_CONFIG_HOME": str(cfg), "WODBUSTER_BOX": BOX,
+               "WODBUSTER_EMAIL": EMAIL, "WODBUSTER_PASSWORD": PASSWORD}
+        code, out, err = run(["auth", "login"], env, terminal=NoTerminal(),
+                             endpoints=platform.login_endpoints())
+        assert code == 3 and out == ""
+        assert error_of(err)["code"] == "config_error"
+        assert platform.login_requests == []
+    finally:
+        cfg.chmod(0o700)

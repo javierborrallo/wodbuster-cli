@@ -577,3 +577,66 @@ def test_undecodable_response_is_unexpected():
         with pytest.raises(UnexpectedResponse) as exc:
             login(BOX, EMAIL, PASSWORD, True, today=DAY, endpoints=srv.endpoints())
         assert exc.value.__context__ is None
+
+
+def test_form_posts_send_referer(platform):
+    ep = platform.login_endpoints()
+    base = ep.base_url_for(BOX)
+    login(BOX, EMAIL, PASSWORD, True, today=DAY, endpoints=ep)
+    assert platform.login_requests == [
+        ("GET", "/account/login.aspx"),
+        ("POST", "/account/login.aspx"),
+        ("GET", "/account/remember.aspx"),
+        ("POST", "/account/remember.aspx"),
+        ("GET", RESERVAS_PATH),
+        ("GET", RESERVAS_PATH),
+    ]
+    post_allowed = {
+        "host", "accept", "accept-encoding", "connection",
+        "user-agent", "content-length", "content-type", "referer",
+    }
+    posts = [h for req, h in zip(platform.login_requests, platform.login_headers) if req[0] == "POST"]
+    gets = [h for req, h in zip(platform.login_requests, platform.login_headers) if req[0] == "GET"]
+    assert all("referer" not in h for h in gets)
+    assert len(posts) == 2
+    assert posts[0]["referer"] == f"{base}/account/login.aspx"
+    assert posts[1]["referer"] == f"{base}/account/remember.aspx"
+    assert set(posts[0]) <= post_allowed
+    assert set(posts[1]) <= post_allowed
+
+
+def test_form_post_referer_uses_page_url_after_redirect():
+    idu = "0123456789abcdef" * 2
+    auth = "b" * 40
+    remember_html = (
+        f'<html><body><form method="post" action="/account/trust.aspx">'
+        f'<input type="radio" name="{PREFIX}CtlConfiar$dispositivo" value="CtlSeguro">'
+        f"</form></body></html>"
+    ).encode()
+
+    def handler(method, path, headers, body, srv):
+        if method == "GET" and path == "/account/login.aspx":
+            return (302, {"Location": "/account/moved.aspx"}, b"")
+        if method == "GET" and path == "/account/moved.aspx":
+            return (200, {"Content-Type": "text/html"}, _login_form_html(action="/account/submit.aspx"))
+        if method == "POST" and path == "/account/submit.aspx":
+            return (302, {"Location": "/account/remember.aspx"}, b"")
+        if method == "GET" and path == "/account/remember.aspx":
+            return (200, {"Content-Type": "text/html"}, remember_html)
+        if method == "POST" and path == "/account/trust.aspx":
+            return (302, {"Location": RESERVAS_PATH, "Set-Cookie": f".WBAuth={auth}; Path=/"}, b"")
+        if method == "GET" and path == RESERVAS_PATH:
+            return (200, {"Content-Type": "text/html"}, f"<html>{idu}</html>".encode())
+        if method == "GET" and path.startswith("/athlete/handlers/LoadClass.ashx"):
+            return (200, {"Content-Type": "text/json"}, b'{"Data": []}')
+        return (404, {}, b"")
+
+    with _MiniServer(handler) as srv:
+        login(BOX, EMAIL, PASSWORD, True, today=DAY, endpoints=srv.endpoints())
+        posts = [(path, headers) for method, path, headers, _ in srv.requests if method == "POST"]
+        gets = [(path, headers) for method, path, headers, _ in srv.requests if method == "GET"]
+        assert posts[0][0] == "/account/submit.aspx"
+        assert posts[0][1]["referer"] == f"{srv.base_url}/account/moved.aspx"
+        assert posts[1][0] == "/account/trust.aspx"
+        assert posts[1][1]["referer"] == f"{srv.base_url}/account/remember.aspx"
+        assert all("referer" not in headers for _, headers in gets)
