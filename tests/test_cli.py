@@ -7,7 +7,7 @@ import pytest
 from stub_server import LOAD, Failure
 from wodbuster_cli import cli, store
 from wodbuster_cli.errors import (
-    Blocked, ConfigError, SessionExpired, UnexpectedResponse, Unreachable,
+    Blocked, ConfigError, LoginRejected, SessionExpired, UnexpectedResponse, Unreachable,
 )
 from wodbuster_cli.models import Action, Outcome, Result
 from wodbuster_cli.service import BookingService
@@ -148,7 +148,7 @@ def test_cancel_full(platform):
 
 
 @pytest.mark.parametrize("error, code", [(Blocked, 4), (Unreachable, 4), (UnexpectedResponse, 4),
-                                          (SessionExpired, 3), (ConfigError, 3)])
+                                          (SessionExpired, 3), (ConfigError, 3), (LoginRejected, 3)])
 def test_error_exit(platform, monkeypatch, error, code):
     def boom(self, *a, **k):
         raise error("text")

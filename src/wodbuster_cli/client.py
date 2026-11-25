@@ -24,7 +24,8 @@ KNOWN_TYPES = (*JSON_TYPES, HTML_TYPE, "text/plain", "application/xml")
 HTTP_LOGGERS = ("httpx", "httpcore")
 
 
-def _silence_http_loggers() -> None:
+def silence_http_loggers() -> None:
+    """Silence HTTP library loggers."""
     for name in HTTP_LOGGERS:
         logging.getLogger(name).setLevel(logging.CRITICAL + 1)
 
@@ -74,7 +75,7 @@ class WodBusterClient:
     """Context manager. One request per call: no retry, no redirect."""
 
     def __init__(self, session: Session, *, timeout: float = 20.0) -> None:
-        _silence_http_loggers()
+        silence_http_loggers()
         self._base_url = session.base_url
         self._idu = session.idu
         self._http = httpx.Client(

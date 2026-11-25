@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import store
 from .client import WodBusterClient
 from .errors import (
-    BookingError, Blocked, ConfigError, SessionExpired, UnexpectedResponse, UsageError, Unreachable,
+    BookingError, Blocked, ConfigError, LoginRejected, SessionExpired, UnexpectedResponse, UsageError, Unreachable,
 )
 from .models import WEEKDAYS, Action, GymClass, Outcome, Result
 from .service import BookingService
@@ -36,6 +36,7 @@ EXIT_OF_ERROR: dict[type[BookingError], int] = {
     UsageError: EXIT_USAGE,
     ConfigError: EXIT_SESSION,
     SessionExpired: EXIT_SESSION,
+    LoginRejected: EXIT_SESSION,
     Blocked: EXIT_PLATFORM,
     Unreachable: EXIT_PLATFORM,
     UnexpectedResponse: EXIT_PLATFORM,

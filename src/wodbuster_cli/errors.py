@@ -27,3 +27,11 @@ class ConfigError(BookingError):
 
 class UsageError(BookingError):
     code = "usage_error"
+
+
+class LoginRejected(BookingError):
+    code = "login_rejected"
+
+    def __init__(self, message: str = "login rejected", *, attempts_left: int | None = None) -> None:
+        super().__init__(message)
+        self.attempts_left = attempts_left

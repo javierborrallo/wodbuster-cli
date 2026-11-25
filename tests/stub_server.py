@@ -6,22 +6,36 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from wodbuster_cli.login import (
+    EMAIL_FIELD,
+    PASSWORD_FIELD,
+    REMEMBER_CHOICES,
+    REMEMBER_FIELD,
+    RESERVAS_PATH,
+    SUBMIT_FIELD,
+    Endpoints,
+)
 from wodbuster_cli.session import Session
 
 HANDLERS_PATH = "/athlete/handlers/"
+LOGIN_PATH = "/account/login.aspx"
+REMEMBER_PATH = "/account/remember.aspx"
 LOAD = "LoadClass"
 BOOK = "Calendario_Inscribir"
 CANCEL = "Calendario_Borrar"
 HANDLER_NAMES = (LOAD, BOOK, CANCEL)
 JSON_TYPE = "text/json; charset=utf-8"
+HTML_TYPE = "text/html; charset=utf-8"
 HANG_SECONDS = 1.0
 USER_NAME = "Test User"
 PHOTO_URL = "https://photos.invalid/{}.jpg"
 AJAX_HEADER = "X-Requested-With"
 AJAX_VALUE = "XMLHttpRequest"
+REMEMBER_MAX_AGE = 45 * 86400
 
 
 class Failure(StrEnum):
@@ -35,6 +49,25 @@ class Failure(StrEnum):
     HANG_AFTER = "hang_after"
     BAD_JSON = "bad_json"
     FALSE_SUCCESS = "false_success"
+
+
+class LoginMode(StrEnum):
+    OK = "ok"
+    NO_REMEMBER_PAGE = "no_remember_page"
+    REJECT = "reject"
+    REJECT_NO_COUNT = "reject_no_count"
+    STRANGE_PAGE = "strange_page"
+    STRANGE_AFTER_REMEMBER = "strange_after_remember"
+    CHALLENGE_GET = "challenge_get"
+    CHALLENGE_POST = "challenge_post"
+    CHALLENGE_REMEMBER = "challenge_remember"
+    REDIRECT_AWAY = "redirect_away"
+    REDIRECT_LOOP = "redirect_loop"
+    NO_IDU = "no_idu"
+    TWO_IDU = "two_idu"
+    REPEATED_IDU = "repeated_idu"
+    BAD_LOADCLASS = "bad_loadclass"
+    SESSION_COOKIE = "session_cookie"
 
 
 def _ticks(day: date) -> int:
@@ -105,6 +138,40 @@ class StubServer:
         self._hook_errors: list[Exception] = []
         self.write_count = 0
         self.requests: list[str] = []
+        self.login_mode = LoginMode.OK
+        self.login_posts: list[dict[str, str]] = []
+        self.login_requests: list[tuple[str, str]] = []
+        self.user_agents: list[str] = []
+        self.redirect_target = "http://127.0.0.1:1/"
+        self.stub_page_marker = "STUB_PAGE_MARKER"
+        self.login_submit_value = "Sign in"
+        self.login_hidden_tokens = (
+            {"__VIEWSTATE": "stub-login-state", "__EVENTVALIDATION": "stub-login-valid"},
+            {"__EVENTTARGET": "", "__VIEWSTATE": "stub-remember-state"},
+        )
+
+    def login_endpoints(self) -> Endpoints:
+        """Return Endpoints pointing to this stub server."""
+        port = self._server.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+
+        def allowed(url: str) -> bool:
+            if any(ord(c) <= 0x20 or ord(c) == 0x7F or c.isspace() or c == "\\" for c in url):
+                return False
+            try:
+                parts = urlsplit(url)
+                url_port = parts.port
+            except ValueError:
+                return False
+            return (
+                parts.scheme == "http"
+                and parts.username is None
+                and parts.password is None
+                and parts.hostname == "127.0.0.1"
+                and url_port == port
+            )
+
+        return Endpoints(f"{base}{LOGIN_PATH}", lambda _box: base, allowed)
 
     def __enter__(self) -> "StubServer":
         self._stop.clear()
@@ -280,20 +347,82 @@ class _Handler(BaseHTTPRequestHandler):
                    {"cf-mitigated": "challenge"})
 
     def _authorised(self, query: dict) -> bool:
+        return self._has_cookie() and query.get("idu", [""])[0] == self.server.stub.session.idu
+
+    def _has_cookie(self) -> bool:
         stub = self.server.stub
         cookies = dict(
             part.strip().partition("=")[::2] for part in self.headers.get("Cookie", "").split(";")
         )
-        return cookies.get(".WBAuth") == stub.session.auth and query.get("idu", [""])[0] == stub.session.idu
+        return cookies.get(".WBAuth") == stub.session.auth
+
+    def _hidden_inputs(self, tokens: dict[str, str]) -> str:
+        return "".join(
+            f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">'
+            for k, v in tokens.items()
+        )
+
+    def _login_html(self, notice: str = "") -> str:
+        stub = self.server.stub
+        hidden = self._hidden_inputs(stub.login_hidden_tokens[0])
+        return (
+            f"<html><body><h1>{stub.stub_page_marker}</h1>{notice}"
+            f'<form method="post" action="{LOGIN_PATH}">'
+            f"{hidden}"
+            f'<input type="text" name="{escape(EMAIL_FIELD)}">'
+            f'<input type="password" name="{escape(PASSWORD_FIELD)}">'
+            f'<input type="submit" name="{escape(SUBMIT_FIELD)}" value="{escape(stub.login_submit_value)}">'
+            f"</form></body></html>"
+        )
+
+    def _remember_html(self) -> str:
+        stub = self.server.stub
+        hidden = self._hidden_inputs(stub.login_hidden_tokens[1])
+        radios = "".join(
+            f'<input type="radio" name="{escape(REMEMBER_FIELD)}" value="{escape(choice)}">'
+            for choice in REMEMBER_CHOICES.values()
+        )
+        return (
+            f"<html><body><h1>{stub.stub_page_marker}</h1>"
+            f'<form method="post" action="{REMEMBER_PATH}">'
+            f"{hidden}{radios}"
+            f"</form></body></html>"
+        )
+
+    def _auth_cookie_header(self) -> str:
+        stub = self.server.stub
+        if stub.login_mode is LoginMode.SESSION_COOKIE:
+            return f".WBAuth={stub.session.auth}; Path=/; HttpOnly"
+        return f".WBAuth={stub.session.auth}; Path=/; Max-Age={REMEMBER_MAX_AGE}; HttpOnly"
+
+    def _record_login_request(self, method: str, path: str) -> None:
+        stub = self.server.stub
+        with stub._lock:
+            stub.login_requests.append((method, path))
+            stub.user_agents.append(self.headers.get("User-Agent", ""))
 
     def do_GET(self) -> None:
+        stub = self.server.stub
         parts = urlsplit(self.path)
+        if parts.path == LOGIN_PATH:
+            self._record_login_request("GET", parts.path)
+            self._get_login()
+            return
+        if parts.path == REMEMBER_PATH:
+            self._record_login_request("GET", parts.path)
+            self._send(200, self._remember_html(), HTML_TYPE)
+            return
+        if parts.path == RESERVAS_PATH:
+            self._record_login_request("GET", parts.path)
+            self._get_reservas()
+            return
         name = parts.path.removeprefix(HANDLERS_PATH).removesuffix(".ashx")
         listed = parts.path.startswith(HANDLERS_PATH) and parts.path.endswith(".ashx")
         if not listed or name not in HANDLER_NAMES or self.headers.get(AJAX_HEADER) != AJAX_VALUE:
             self._send(404, "", "text/plain")
             return
-        stub = self.server.stub
+        with stub._lock:
+            stub.user_agents.append(self.headers.get("User-Agent", ""))
         query = parse_qs(parts.query)
         failure = stub._begin(name)
         if failure is Failure.CHALLENGE:
@@ -311,13 +440,84 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._write(name, failure, query, ticks)
 
+    def _get_login(self) -> None:
+        stub = self.server.stub
+        mode = stub.login_mode
+        if mode is LoginMode.CHALLENGE_GET:
+            self._challenge()
+            return
+        if mode is LoginMode.REDIRECT_AWAY:
+            self._send(302, "", HTML_TYPE, {"Location": stub.redirect_target})
+            return
+        if mode is LoginMode.REDIRECT_LOOP:
+            self._send(302, "", HTML_TYPE, {"Location": LOGIN_PATH})
+            return
+        if mode is LoginMode.STRANGE_PAGE:
+            self._send(200, f"<html><body>{stub.stub_page_marker} Maintenance</body></html>", HTML_TYPE)
+            return
+        self._send(200, self._login_html(), HTML_TYPE)
+
+    def _get_reservas(self) -> None:
+        stub = self.server.stub
+        if not self._has_cookie():
+            self._expired()
+            return
+        mode = stub.login_mode
+        if mode is LoginMode.NO_IDU:
+            body = f"<html><body>{stub.stub_page_marker}</body></html>"
+        elif mode is LoginMode.TWO_IDU:
+            body = f'<html><body>{stub.stub_page_marker} {stub.session.idu} {"f" * 32}</body></html>'
+        elif mode is LoginMode.REPEATED_IDU:
+            body = f"<html><body>{stub.stub_page_marker} {stub.session.idu} {stub.session.idu}</body></html>"
+        else:
+            body = f"<html><body>{stub.stub_page_marker} {stub.session.idu}</body></html>"
+        self._send(200, body, HTML_TYPE)
+
+    def do_POST(self) -> None:
+        stub = self.server.stub
+        parts = urlsplit(self.path)
+        if parts.path not in (LOGIN_PATH, REMEMBER_PATH):
+            self._send(404, "", "text/plain")
+            return
+        self._record_login_request("POST", parts.path)
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+        form = {key: values[0] for key, values in parse_qs(raw, keep_blank_values=True).items()}
+        with stub._lock:
+            stub.login_posts.append(form)
+        mode = stub.login_mode
+        if parts.path == LOGIN_PATH:
+            if mode is LoginMode.CHALLENGE_POST:
+                self._challenge()
+                return
+            if mode is LoginMode.REJECT:
+                notice = f'<div class="Warning">{stub.stub_page_marker} Invalid password, te quedan 4 intentos.</div>'
+                self._send(200, self._login_html(notice), HTML_TYPE)
+                return
+            if mode is LoginMode.REJECT_NO_COUNT:
+                notice = f'<div class="Warning">{stub.stub_page_marker} Invalid password.</div>'
+                self._send(200, self._login_html(notice), HTML_TYPE)
+                return
+            if mode is LoginMode.NO_REMEMBER_PAGE:
+                self._send(302, "", HTML_TYPE, {"Location": RESERVAS_PATH, "Set-Cookie": self._auth_cookie_header()})
+                return
+            self._send(302, "", HTML_TYPE, {"Location": REMEMBER_PATH})
+            return
+        if mode is LoginMode.CHALLENGE_REMEMBER:
+            self._challenge()
+            return
+        if mode is LoginMode.STRANGE_AFTER_REMEMBER:
+            self._send(200, f"<html><body>{stub.stub_page_marker} Unexpected page</body></html>", HTML_TYPE)
+            return
+        self._send(302, "", HTML_TYPE, {"Location": RESERVAS_PATH, "Set-Cookie": self._auth_cookie_header()})
+
     def _read(self, failure: Failure | None, ticks: int | None) -> None:
         stub = self.server.stub
         if failure in (Failure.DROP_BEFORE, Failure.DROP_AFTER):
             return
         if failure is Failure.HANG_AFTER and stub._stop.wait(HANG_SECONDS):
             return
-        if failure is Failure.BAD_JSON:
+        if failure is Failure.BAD_JSON or (failure is None and stub.login_mode is LoginMode.BAD_LOADCLASS):
             self._send(200, "{not json", JSON_TYPE)
             return
         self._send(200, json.dumps(stub._day(ticks)), JSON_TYPE)
