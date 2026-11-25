@@ -8,11 +8,19 @@ from datetime import time
 from .models import GymClass, Outcome
 
 
+def _is_mark(c: str) -> bool:
+    return unicodedata.category(c).startswith("M")
+
+
+def _spaced(text: str) -> str:
+    """Remove marks. Replace each symbol with a space."""
+    return "".join(c if c.isalnum() else " " for c in text if not _is_mark(c))
+
+
 def normalise(name: str) -> str:
     """Remove accents, case and symbols. A run of symbols or spaces becomes one space."""
-    decomposed = unicodedata.normalize("NFKD", name)
-    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return " ".join("".join(c if c.isalnum() else " " for c in plain.casefold()).split())
+    decomposed = unicodedata.normalize("NFKD", _spaced(name))
+    return " ".join(_spaced(decomposed).casefold().split())
 
 
 @dataclass(frozen=True)

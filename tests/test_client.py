@@ -464,6 +464,7 @@ def test_malformed_day_is_unexpected(body):
 
 
 WRONG_DAYS = {
+    "marker": json.dumps({"ToDay": MARKER}),
     "missing": "{}", "null": '{"ToDay": null}', "bool": '{"ToDay": true}', "list": '{"ToDay": []}',
     "float": '{"ToDay": 1795564800.0}', "day_before": '{"ToDay": 1795478400}', "day_after": '{"ToDay": 1795651200}',
     "text_of_another_day": '{"ToDay": "1795651200"}', "text_with_space": '{"ToDay": " 1795564800"}',
@@ -473,7 +474,7 @@ WRONG_DAYS = {
 
 @pytest.mark.parametrize("today", WRONG_DAYS.values(), ids=WRONG_DAYS.keys())
 def test_answer_that_is_not_for_the_requested_day_is_unexpected(today):
-    body = json.dumps({**json.loads(one()), "ToDay": MARKER} | json.loads(today))
+    body = json.dumps(json.loads(one()) | json.loads(today))
     if today == "{}":
         body = json.dumps({"Data": json.loads(one())["Data"]})
     with Canned(json_reply(body)) as server, WodBusterClient(server.session) as client:

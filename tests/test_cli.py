@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from stub_server import LOAD, Failure, LoginMode
-from wodbuster_cli import cli, credentials, store
+from wodbuster_cli import cli, store
 from wodbuster_cli import login as platform_login
 from wodbuster_cli.login import EMAIL_FIELD, PASSWORD_FIELD
 from wodbuster_cli.errors import (
@@ -370,19 +370,6 @@ def test_auth_login_not_saved_without_stdout_is_an_error(tmp_path, platform):
     assert code == 3 and not store.session_path(env).exists()
 
 
-@pytest.mark.parametrize("make_out", OUTS.values(), ids=OUTS.keys())
-def test_web_login_saved_without_stdout_exits_0(tmp_path, platform, make_out, monkeypatch):
-    def serve(submit, **kwargs):
-        submit(credentials.Credentials(BOX, EMAIL, PASSWORD, True))
-
-    monkeypatch.setattr(cli.web, "serve", serve)
-    env, err = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}, io.StringIO()
-    code = cli.main(["auth", "login", "--web"], env, make_out(), err, io.StringIO(""), real_now,
-                    endpoints=platform.login_endpoints())
-    assert (code, err.getvalue()) == (0, "")
-    assert store.read(store.session_path(env)).session.auth
-
-
 def test_auth_login(tmp_path, platform):
     env = login_env(tmp_path)
     code, out, err = run(["auth", "login"], env, now=real_now(), endpoints=platform.login_endpoints())
@@ -610,8 +597,8 @@ class _WatchingErr(io.StringIO):
         return res
 
 
-def _run_web_cli(argv, env, platform, *, now=real_now, web_timeout=5.0):
-    out = io.StringIO()
+def _run_web_cli(argv, env, platform, *, now=real_now, web_timeout=5.0, make_out=io.StringIO):
+    out = make_out()
     err = _WatchingErr()
     opened: list[str] = []
     result: list[int] = []
@@ -760,6 +747,21 @@ def test_web_rejected_exit_3(tmp_path, platform):
     error = error_of(lines[1] + "\n")
     assert error["code"] == "login_rejected" and error["attempts_left"] == 4
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode, expected", [(LoginMode.OK, 0), (LoginMode.REJECT, 3)])
+@pytest.mark.parametrize("make_out", OUTS.values(), ids=OUTS.keys())
+def test_web_login_without_stdout(tmp_path, platform, make_out, mode, expected):
+    platform.login_mode = mode
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    thread, err, _, _, result = _run_web_cli(["auth", "login", "--web"], env, platform, make_out=make_out)
+    assert err.url_ready.wait(timeout=5.0)
+    with httpx.Client(trust_env=False, timeout=5.0) as client:
+        client.post(err.url, data={"box": BOX, "email": EMAIL, "password": PASSWORD},
+                    headers={"Origin": f"http://127.0.0.1:{urlsplit(err.url).port}"})
+    thread.join(timeout=5.0)
+    assert result == [expected]
+    assert store.session_path(env).exists() is (expected == 0)
 
 
 def test_web_prepare_and_zone_before_server(tmp_path, platform):

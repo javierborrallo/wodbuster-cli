@@ -137,6 +137,7 @@ class StubServer:
         self._after: list[Callable[[], None]] = []
         self._hook_errors: list[Exception] = []
         self.write_count = 0
+        self.today_shift = 0
         self.requests: list[str] = []
         self.login_mode = LoginMode.OK
         self.login_posts: list[dict[str, str]] = []
@@ -298,7 +299,7 @@ class StubServer:
                 for item in self._classes.values():
                     if _ticks(item.date) == ticks:
                         hours.setdefault(item.time, []).append(self._value(item))
-            return {"ToDay": ticks,
+            return {"ToDay": None if ticks is None else ticks + self.today_shift,
                     "Data": [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)]}
 
     @staticmethod

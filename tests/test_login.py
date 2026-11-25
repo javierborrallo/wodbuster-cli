@@ -408,6 +408,12 @@ def test_loadclass_expired_becomes_unexpected(platform):
     assert exc.value.__context__ is None
 
 
+def test_loadclass_of_another_day_is_unexpected(platform):
+    platform.today_shift = 86400
+    with pytest.raises(UnexpectedResponse):
+        login(BOX, EMAIL, PASSWORD, True, today=DAY, endpoints=platform.login_endpoints())
+
+
 def test_bad_wbauth_value_is_unexpected():
     idu = "0123456789abcdef" * 2
 

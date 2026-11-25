@@ -30,6 +30,12 @@ def gym(id, at, activity):
         ("\u00a1Hyrox! \U0001f525", "hyrox"),
         ("Open_Box", "open box"),
         ("* - .", ""),
+        ("\u2122", ""),
+        ("\u2116 \u24b6", ""),
+        ("CrossFit\u2122", "crossfit"),
+        ("Cross\u034fFit", "crossfit"),
+        ("WOD1\ufe0f\u20e3", "wod1"),
+        ("1\u00ba \ufb01t", "1o fit"),
     ],
 )
 def test_normalise(raw, expected):

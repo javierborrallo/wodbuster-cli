@@ -178,6 +178,25 @@ def test_write_outcomes(platform, action, setup, outcome, final):
         assert result.gym_class is not None
 
 
+@pytest.mark.parametrize("action", list(Action))
+def test_last_read_of_another_day_is_unknown(platform, action):
+    make(platform, action)
+    platform.after_write(lambda: setattr(platform, "today_shift", 86400))
+    result = run(platform, action)
+    handler = BOOK if action is Action.BOOK else CANCEL
+    assert result.outcome is O.UNKNOWN
+    assert platform.requests == [LOAD, handler, LOAD]
+
+
+@pytest.mark.parametrize("action", list(Action))
+def test_first_read_of_another_day_sends_nothing(platform, action):
+    make(platform, action)
+    platform.today_shift = 86400
+    with pytest.raises(UnexpectedResponse):
+        run(platform, action)
+    assert platform.requests == [LOAD]
+
+
 @pytest.mark.parametrize("action, word, state, booked", [
     (Action.BOOK, "Booked", BOOKED, 2), (Action.CANCEL, "Cancelled", FREE, 1),
 ])
