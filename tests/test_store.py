@@ -128,6 +128,7 @@ def test_directory_refused(path):
     "", "{", "[]", "{}", '{"base_url": 1}', b"\xff bytes", "[" * 100000,
     raw(expires="2026-12-01T10:00:00"), raw(expires=5), raw(idu="z" * 32),
     raw(base_url="http://example.test"), raw(auth="a b"), " " * (65 * 1024),
+    raw(expires="0001-01-01T00:00:00+14:00"), raw(expires="9999-12-31T23:59:59-14:00"),
 ])
 def test_bad_content(path, text):
     put(path, text)

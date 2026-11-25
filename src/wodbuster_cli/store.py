@@ -151,7 +151,10 @@ def _parse(data: bytes) -> SavedSession | None:
             return None
         if expires.utcoffset() is None:
             return None
-        expires = expires.astimezone(UTC)
+        try:
+            expires = expires.astimezone(UTC)
+        except (OverflowError, ValueError):
+            return None
     try:
         session = make_session(base_url, auth, idu)
     except ConfigError:

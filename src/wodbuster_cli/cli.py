@@ -11,11 +11,13 @@ from datetime import UTC, date, datetime, time
 from typing import Any, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import store
+from . import credentials, store
+from . import login as platform_login
 from .client import WodBusterClient
 from .errors import (
     BookingError, Blocked, ConfigError, LoginRejected, SessionExpired, UnexpectedResponse, UsageError, Unreachable,
 )
+from .login import PLATFORM, Endpoints
 from .models import WEEKDAYS, Action, GymClass, Outcome, Result
 from .service import BookingService
 
@@ -24,6 +26,7 @@ DEFAULT_TZ = "Europe/Madrid"
 DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 TIME_PATTERN = re.compile(r"\d{2}:\d{2}", re.ASCII)
 SECONDS_PER_DAY = 86400
+INVALID_CHOICE = "invalid choice"
 UNKNOWN_MESSAGE = "The result is unknown. Check the platform before trying again."
 
 EXIT_OK = 0
@@ -101,6 +104,8 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Any:
         if message.startswith("unrecognized arguments"):
             message = "unrecognized arguments"
+        elif INVALID_CHOICE in message:
+            message = message[:message.index(INVALID_CHOICE) + len(INVALID_CHOICE)]
         raise UsageError(message)
 
     def exit(self, status: int = 0, message: str | None = None) -> Any:
@@ -147,6 +152,11 @@ def build_parser(out: TextIO) -> argparse.ArgumentParser:
                              "ask the person first")
     auth = commands.add_parser("auth", out=out, help="login and session")
     auth_commands = auth.add_subparsers(dest="auth_command", metavar="AUTH_COMMAND", required=True)
+    login = auth_commands.add_parser("login", out=out, help="log in on the terminal and save the session")
+    login.add_argument("--box", metavar="HOST", help="box host, for example mybox.wodbuster.com")
+    login.add_argument("--email-file", metavar="FILE", help="read the email from this file")
+    login.add_argument("--password-file", metavar="FILE", help="read the password from this file")
+    login.add_argument("--no-remember", action="store_true", help="do not remember this device")
     auth_commands.add_parser("status", out=out, help="show the saved session; no request is sent")
     return parser
 
@@ -208,6 +218,11 @@ def _zone(env: Mapping[str, str]) -> ZoneInfo:
     return zone
 
 
+def _expiry_json(expires: datetime | None, moment: datetime) -> dict[str, Any]:
+    days_left = None if expires is None else math.floor((expires - moment).total_seconds() / SECONDS_PER_DAY)
+    return {"expires": None if expires is None else expires.isoformat(), "days_left": days_left}
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -215,28 +230,37 @@ def _utc_now() -> datetime:
 class _Run:
     """One command run. It records whether a write started."""
 
-    def __init__(self, env: Mapping[str, str], out: TextIO, now: Callable[[], datetime]) -> None:
+    def __init__(self, env: Mapping[str, str], out: TextIO, now: Callable[[], datetime],
+                 terminal: credentials.Terminal, endpoints: Endpoints) -> None:
         self.env = env
         self.out = out
         self.now = now
+        self.terminal = terminal
+        self.endpoints = endpoints
         self.write_started = False
 
     def dispatch(self, args: argparse.Namespace) -> int:
         if args.command == "auth":
-            return self._status()
+            return self._login(args) if args.auth_command == "login" else self._status()
         return self._with_service(args)
 
     def _status(self) -> int:
         moment = self.now()
         resolved = store.resolve(self.env, now=moment)
-        expires = resolved.expires
-        days_left = None if expires is None else math.floor((expires - moment).total_seconds() / SECONDS_PER_DAY)
-        emit(self.out, {
-            "logged_in": True,
-            "source": resolved.source,
-            "expires": None if expires is None else expires.isoformat(),
-            "days_left": days_left,
-        })
+        emit(self.out, {"logged_in": True, "source": resolved.source,
+                        **_expiry_json(resolved.expires, moment)})
+        return EXIT_OK
+
+    def _login(self, args: argparse.Namespace) -> int:
+        moment = self.now()
+        zone = _zone(self.env)
+        path = store.session_path(self.env)
+        collected = credentials.collect(args, self.env, self.terminal)
+        saved = platform_login.login(
+            collected.box, collected.email, collected.password, collected.remember,
+            today=moment.astimezone(zone).date(), endpoints=self.endpoints)
+        store.save(path, saved)
+        emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, moment)})
         return EXIT_OK
 
     def _with_service(self, args: argparse.Namespace) -> int:
@@ -264,16 +288,19 @@ class _Run:
 
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, stdin: TextIO,
-         now: Callable[[], datetime] = _utc_now) -> int:
+         now: Callable[[], datetime] = _utc_now, terminal: credentials.Terminal | None = None,
+         endpoints: Endpoints = PLATFORM) -> int:
     """Run one command and return the exit code. Never raises."""
-    run = _Run(env, out, now)
+    run = _Run(env, out, now, terminal if terminal is not None else credentials.StreamTerminal(stdin, err),
+               endpoints)
     try:
         args = build_parser(out).parse_args(list(argv))
         return run.dispatch(args)
     except _Stop as stop:
         return stop.status
     except BookingError as error:
-        emit_error(err, error.code, str(error))
+        extra = {"attempts_left": error.attempts_left} if isinstance(error, LoginRejected) else {}
+        emit_error(err, error.code, str(error), **extra)
         return _exit_of_error(error)
     except (Exception, KeyboardInterrupt) as error:
         interrupted = isinstance(error, KeyboardInterrupt)

@@ -1,11 +1,15 @@
+import getpass
 import io
 import json
+import stat
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
-from stub_server import LOAD, Failure
+from stub_server import LOAD, Failure, LoginMode
 from wodbuster_cli import cli, store
+from wodbuster_cli import login as platform_login
+from wodbuster_cli.login import EMAIL_FIELD, PASSWORD_FIELD
 from wodbuster_cli.errors import (
     Blocked, ConfigError, LoginRejected, SessionExpired, UnexpectedResponse, Unreachable,
 )
@@ -20,15 +24,20 @@ CLASS_KEYS = {"date", "weekday", "time", "activity", "capacity", "booked", "full
 BOOKED, FREE = "Borrable", "Inscribible"
 
 
+class TtyIO(io.StringIO):
+    def isatty(self):
+        return True
+
+
 def env_of(platform, **extra):
     s = platform.session
     return {"WODBUSTER_BASE_URL": s.base_url, "WODBUSTER_WBAUTH": s.auth,
             "WODBUSTER_IDU": s.idu, **extra}
 
 
-def run(argv, env, now=NOW, stdin=""):
+def run(argv, env, now=NOW, stdin="", **extra):
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(argv, env, out, err, io.StringIO(stdin), lambda: now)
+    code = cli.main(argv, env, out, err, io.StringIO(stdin), lambda: now, **extra)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -156,7 +165,10 @@ def test_error_exit(platform, monkeypatch, error, code):
     monkeypatch.setattr(BookingService, "list_classes", boom)
     got, out, err = run(["list", "2026-11-25"], env_of(platform))
     assert got == code and out == ""
-    assert error_of(err) == {"code": error.code, "message": "text"}
+    expected = {"code": error.code, "message": "text"}
+    if error is LoginRejected:
+        expected["attempts_left"] = None
+    assert error_of(err) == expected
 
 
 @pytest.mark.parametrize("failure, code, name", [(Failure.EXPIRED, 3, "session_expired"),
@@ -268,3 +280,184 @@ def test_help():
 def test_unrecognized_value_not_echoed(platform):
     code, out, err = run(["list", "2026-11-25", "--password", "TOPSECRET"], env_of(platform))
     assert code == 2 and out == "" and "TOPSECRET" not in err
+
+
+@pytest.mark.parametrize("argv", [["TOPSECRET"], ["auth", "TOPSECRET"]])
+def test_invalid_choice_not_echoed(argv):
+    code, out, err = run(argv, {})
+    assert code == 2 and out == ""
+    assert error_of(err)["code"] == "usage_error"
+    assert "TOPSECRET" not in err
+
+
+# Terminal login
+
+EMAIL = "member@example.test"
+PASSWORD = "test-password"
+BOX = "demo.wodbuster.com"
+LOGIN_MODES = [mode for mode in LoginMode if mode not in (
+    LoginMode.OK, LoginMode.NO_REMEMBER_PAGE, LoginMode.REPEATED_IDU, LoginMode.SESSION_COOKIE)]
+
+
+def login_env(tmp_path, **extra):
+    return {"XDG_CONFIG_HOME": str(tmp_path / "cfg"), "WODBUSTER_BOX": BOX,
+            "WODBUSTER_EMAIL": EMAIL, "WODBUSTER_PASSWORD": PASSWORD, **extra}
+
+
+def real_now():
+    return datetime.now(UTC)
+
+
+def test_auth_login(tmp_path, platform):
+    env = login_env(tmp_path)
+    code, out, err = run(["auth", "login"], env, now=real_now(), endpoints=platform.login_endpoints())
+    body = one_json(out)
+    assert code == 0 and err == ""
+    assert set(body) == {"logged_in", "expires", "days_left"} and body["logged_in"] is True
+    assert body["days_left"] in (44, 45) and body["expires"] is not None
+    path = store.session_path(env)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    for secret in (EMAIL, PASSWORD, platform.session.auth, platform.session.idu):
+        assert secret not in out + err
+    platform.add_class(DAY, AT, "CrossFit")
+    code, out, _ = run(["list", "2026-11-25"], {"XDG_CONFIG_HOME": env["XDG_CONFIG_HOME"]}, now=real_now())
+    assert code == 0 and len(one_json(out)["classes"]) == 1
+
+
+def test_auth_login_no_remember(tmp_path, platform):
+    code, _, _ = run(["auth", "login", "--no-remember"], login_env(tmp_path), now=real_now(),
+                     endpoints=platform.login_endpoints())
+    assert code == 0
+    assert platform.login_posts[1]["ctl00$ctl00$body$body$CtlConfiar$dispositivo"] == "CtlNoSeguro"
+
+
+def test_auth_login_files_win(tmp_path, platform):
+    email_file, password_file = tmp_path / "e", tmp_path / "p"
+    email_file.write_text("file@example.test\n")
+    password_file.write_text(" file pw \r\n")
+    argv = ["auth", "login", "--email-file", str(email_file), "--password-file", str(password_file),
+            "--box", "Other.wodbuster.com"]
+    code, _, _ = run(argv, login_env(tmp_path), now=real_now(), endpoints=platform.login_endpoints())
+    assert code == 0
+    assert platform.login_posts[0][EMAIL_FIELD] == "file@example.test"
+    assert platform.login_posts[0][PASSWORD_FIELD] == " file pw "
+
+
+def test_auth_login_rejected(tmp_path, platform):
+    platform.login_mode = LoginMode.REJECT
+    code, out, err = run(["auth", "login"], login_env(tmp_path), now=real_now(),
+                         endpoints=platform.login_endpoints())
+    error = error_of(err)
+    assert code == 3 and out == ""
+    assert error["code"] == "login_rejected" and error["attempts_left"] == 4
+    assert "ask the person" in error["message"]
+    assert len(platform.login_posts) == 1
+    assert PASSWORD not in err
+
+
+@pytest.mark.parametrize("left", [0, None])
+def test_auth_login_rejected_count(tmp_path, platform, monkeypatch, left):
+    def boom(*a, **k):
+        raise LoginRejected("login rejected; ask the person before trying again", attempts_left=left)
+
+    monkeypatch.setattr(platform_login, "login", boom)
+    code, _, err = run(["auth", "login"], login_env(tmp_path), endpoints=platform.login_endpoints())
+    error = error_of(err)
+    assert code == 3 and "attempts_left" in error and error["attempts_left"] == left
+
+
+@pytest.mark.parametrize("mode", LOGIN_MODES)
+def test_auth_login_keeps_old_session(tmp_path, platform, mode):
+    env = login_env(tmp_path)
+    path = store.session_path(env)
+    store.save(path, store.SavedSession(Session("https://demo.wodbuster.com", "b" * 40, "a" * 32), None))
+    before = path.read_bytes()
+    platform.login_mode = mode
+    code, out, err = run(["auth", "login"], env, now=real_now(), endpoints=platform.login_endpoints())
+    assert code in (3, 4) and out == ""
+    assert path.read_bytes() == before
+    assert PASSWORD not in err
+
+
+def test_auth_login_prompts(tmp_path, platform, monkeypatch):
+    def stray(*a, **k):
+        raise AssertionError("stray terminal read")
+
+    monkeypatch.setattr("builtins.input", stray)
+    monkeypatch.setattr(getpass, "getpass", stray)
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    stdin = TtyIO(f"{BOX}\n{EMAIL}\n{PASSWORD}\n\n")
+    out, err = io.StringIO(), TtyIO()
+    code = cli.main(["auth", "login"], env, out, err, stdin, real_now,
+                    endpoints=platform.login_endpoints())
+    assert code == 0 and one_json(out.getvalue())["logged_in"] is True
+    prompts = err.getvalue()
+    for word in ("Box", "Email", "Password", "Remember"):
+        assert word in prompts
+    assert PASSWORD not in prompts and PASSWORD not in out.getvalue()
+    assert stdin.read() == ""
+    assert platform.login_posts[0][PASSWORD_FIELD] == PASSWORD
+    assert platform.login_posts[1]["ctl00$ctl00$body$body$CtlConfiar$dispositivo"] == "CtlSeguro"
+
+
+def test_auth_login_not_interactive(tmp_path, platform):
+    code, out, err = run(["auth", "login"], {"XDG_CONFIG_HOME": str(tmp_path / "cfg")},
+                         endpoints=platform.login_endpoints())
+    error = error_of(err)
+    assert code == 2 and out == "" and error["code"] == "usage_error"
+    assert "--web" in error["message"]
+    assert platform.login_requests == []
+
+
+class NoTerminal:
+    interactive = True
+
+    def ask(self, prompt):
+        raise AssertionError("prompted")
+
+    ask_hidden = ask
+
+
+def test_auth_login_zone_checked_before_prompt(tmp_path, platform):
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg"), "WODBUSTER_TZ": "Nowhere/City"}
+    code, out, err = run(["auth", "login"], env, terminal=NoTerminal(), endpoints=platform.login_endpoints())
+    assert code == 3 and out == "" and error_of(err)["code"] == "config_error"
+    assert platform.login_requests == []
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"HOME": "relative"}, {"XDG_CONFIG_HOME": "relative"}, {"HOME": "", "XDG_CONFIG_HOME": ""},
+])
+def test_auth_login_unusable_session_path(platform, env):
+    env = {**env, "WODBUSTER_BOX": BOX, "WODBUSTER_EMAIL": EMAIL, "WODBUSTER_PASSWORD": PASSWORD}
+    code, out, err = run(["auth", "login"], env, terminal=NoTerminal(), endpoints=platform.login_endpoints())
+    assert code == 3 and out == "" and error_of(err)["code"] == "config_error"
+    assert platform.login_requests == []
+
+
+@pytest.mark.parametrize("which", ["--email-file", "--password-file"])
+def test_auth_login_empty_file_sends_nothing(tmp_path, platform, which):
+    empty = tmp_path / "empty"
+    empty.write_text("")
+    code, out, err = run(["auth", "login", which, str(empty)], login_env(tmp_path),
+                         endpoints=platform.login_endpoints())
+    assert code == 3 and out == "" and error_of(err)["code"] == "config_error"
+    assert platform.login_requests == []
+
+
+def test_auth_login_bad_box_sends_nothing(tmp_path, platform):
+    code, out, err = run(["auth", "login", "--box", "demo.example.test"], login_env(tmp_path),
+                         endpoints=platform.login_endpoints())
+    assert code == 3 and out == "" and error_of(err)["code"] == "config_error"
+    assert platform.login_requests == []
+
+
+@pytest.mark.parametrize("argv", [
+    ["auth", "login", "--password", "x"], ["auth", "login", "--email", "x"],
+    ["auth", "login", "--password=x"], ["auth", "login", "--pass", "x"],
+])
+def test_no_password_option(platform, argv):
+    code, out, err = run(argv, {}, endpoints=platform.login_endpoints())
+    assert code == 2 and out == "" and error_of(err)["code"] == "usage_error"
+    assert platform.login_requests == []
