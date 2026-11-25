@@ -1,0 +1,41 @@
+"""Pure matching of a requested class against a day's classes."""
+
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import time
+
+from .models import GymClass, Outcome
+
+
+def normalise(name: str) -> str:
+    """Remove accents and case, then outer spaces and trailing stars and dots."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return plain.casefold().lstrip().rstrip(" *.")
+
+
+@dataclass(frozen=True)
+class Match:
+    gym_class: GymClass | None
+    outcome: Outcome | None
+    alternatives: tuple[GymClass, ...]
+
+
+def _minute(at: time) -> tuple[int, int]:
+    return (at.hour, at.minute)
+
+
+def find(classes: Sequence[GymClass], at: time, activity: str) -> Match:
+    """Find the one class at the time with the same normalised name."""
+    wanted = normalise(activity)
+    same_time = [c for c in classes if _minute(c.time) == _minute(at)]
+    if not wanted:
+        return Match(None, Outcome.NO_MATCH, tuple(same_time))
+    found = [c for c in same_time if normalise(c.activity) == wanted]
+    if len(found) == 1:
+        return Match(found[0], None, ())
+    if found:
+        return Match(None, Outcome.AMBIGUOUS, tuple(found))
+    near = [c for c in classes if c in same_time or normalise(c.activity) == wanted]
+    return Match(None, Outcome.NO_MATCH, tuple(near))
