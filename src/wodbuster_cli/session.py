@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 from .errors import ConfigError
 
-ENV_BASE_URL = "BOOKING_BASE_URL"
-ENV_AUTH = "BOOKING_WBAUTH"
-ENV_IDU = "BOOKING_IDU"
+ENV_BASE_URL = "WODBUSTER_BASE_URL"
+ENV_AUTH = "WODBUSTER_WBAUTH"
+ENV_IDU = "WODBUSTER_IDU"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 IDU_PATTERN = re.compile(r"[0-9a-fA-F]{32}")
 AUTH_FORBIDDEN = re.compile(r'[^\x21-\x7e]|[;"]')
@@ -34,8 +34,8 @@ def _required(env: Mapping[str, str], name: str) -> str:
     return value
 
 
-def _base_url(raw: str) -> str:
-    bad = ConfigError(f"{ENV_BASE_URL} is not a valid base URL")
+def _base_url(raw: str, label: str) -> str:
+    bad = ConfigError(f"{label} is not a valid base URL")
     if raw.endswith("/"):
         raw = raw[:-1]
     if URL_FORBIDDEN.search(raw):
@@ -60,13 +60,24 @@ def _base_url(raw: str) -> str:
     return raw
 
 
+def make_session(base_url: str, auth: str, idu: str) -> Session:
+    """Build a Session from three values or raise ConfigError."""
+    return _build(base_url, auth, idu, ("base URL", "auth", "idu"))
+
+
+def _build(base_url: str, auth: str, idu: str, names: tuple[str, str, str]) -> Session:
+    url_name, auth_name, idu_name = names
+    base_url = _base_url(base_url, url_name)
+    if AUTH_FORBIDDEN.search(auth):
+        raise ConfigError(f"{auth_name} has a forbidden character")
+    if not IDU_PATTERN.fullmatch(idu):
+        raise ConfigError(f"{idu_name} is not 32 hexadecimal characters")
+    return Session(base_url, auth, idu)
+
+
 def load_session(env: Mapping[str, str]) -> Session:
     """Build a Session from environment values or raise ConfigError."""
-    base_url = _base_url(_required(env, ENV_BASE_URL))
+    base_url = _required(env, ENV_BASE_URL)
     auth = _required(env, ENV_AUTH)
     idu = _required(env, ENV_IDU)
-    if AUTH_FORBIDDEN.search(auth):
-        raise ConfigError(f"{ENV_AUTH} has a forbidden character")
-    if not IDU_PATTERN.fullmatch(idu):
-        raise ConfigError(f"{ENV_IDU} is not 32 hexadecimal characters")
-    return Session(base_url, auth, idu)
+    return _build(base_url, auth, idu, (ENV_BASE_URL, ENV_AUTH, ENV_IDU))
