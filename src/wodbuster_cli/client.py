@@ -34,6 +34,11 @@ def _reject(message: str = "response has an unexpected shape") -> UnexpectedResp
     return UnexpectedResponse(message)
 
 
+def _is_day(value: Any, ticks: str) -> bool:
+    """Compare an integer or its decimal text with the requested ticks."""
+    return type(value) in (int, str) and str(value) == ticks
+
+
 def _non_negative_int(value: Any) -> bool:
     return type(value) is int and value >= 0
 
@@ -103,10 +108,13 @@ class WodBusterClient:
 
     def load_day(self, day: date) -> tuple[GymClass, ...]:
         """Read the classes of one day."""
-        body = self._get(LOAD, self._params(day))
+        params = self._params(day)
+        body = self._get(LOAD, params)
         data = body.get("Data") if isinstance(body, dict) else None
         if not isinstance(data, list):
             raise _reject()
+        if not _is_day(body.get("ToDay"), params["ticks"]):
+            raise _reject("response is not for the requested day")
         classes: list[GymClass] = []
         seen: set[str] = set()
         for hour in data:

@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from stub_server import LOAD, Failure, LoginMode
-from wodbuster_cli import cli, store
+from wodbuster_cli import cli, credentials, store
 from wodbuster_cli import login as platform_login
 from wodbuster_cli.login import EMAIL_FIELD, PASSWORD_FIELD
 from wodbuster_cli.errors import (
@@ -332,6 +332,55 @@ def login_env(tmp_path, **extra):
 
 def real_now():
     return datetime.now(UTC)
+
+
+class BrokenOut(io.StringIO):
+    def write(self, text):
+        raise BrokenPipeError("no reader")
+
+
+class FullOut(io.StringIO):
+    def flush(self):
+        raise OSError(28, "full")
+
+
+def closed_out():
+    out = io.StringIO()
+    out.close()
+    return out
+
+
+OUTS = {"none": lambda: None, "broken": BrokenOut, "full": FullOut, "closed": closed_out}
+
+
+@pytest.mark.parametrize("make_out", OUTS.values(), ids=OUTS.keys())
+def test_auth_login_saved_without_stdout_exits_0(tmp_path, platform, make_out):
+    env, err = login_env(tmp_path), io.StringIO()
+    code = cli.main(["auth", "login"], env, make_out(), err, io.StringIO(""), real_now,
+                    endpoints=platform.login_endpoints())
+    assert (code, err.getvalue()) == (0, "")
+    assert store.read(store.session_path(env)).session.auth
+
+
+def test_auth_login_not_saved_without_stdout_is_an_error(tmp_path, platform):
+    platform.login_mode = LoginMode.REJECT
+    env, err = login_env(tmp_path), io.StringIO()
+    code = cli.main(["auth", "login"], env, None, err, io.StringIO(""), real_now,
+                    endpoints=platform.login_endpoints())
+    assert code == 3 and not store.session_path(env).exists()
+
+
+@pytest.mark.parametrize("make_out", OUTS.values(), ids=OUTS.keys())
+def test_web_login_saved_without_stdout_exits_0(tmp_path, platform, make_out, monkeypatch):
+    def serve(submit, **kwargs):
+        submit(credentials.Credentials(BOX, EMAIL, PASSWORD, True))
+
+    monkeypatch.setattr(cli.web, "serve", serve)
+    env, err = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}, io.StringIO()
+    code = cli.main(["auth", "login", "--web"], env, make_out(), err, io.StringIO(""), real_now,
+                    endpoints=platform.login_endpoints())
+    assert (code, err.getvalue()) == (0, "")
+    assert store.read(store.session_path(env)).session.auth
 
 
 def test_auth_login(tmp_path, platform):

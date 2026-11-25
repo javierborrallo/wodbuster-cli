@@ -388,7 +388,7 @@ def test_40_hex_is_not_an_idu_match():
             if method == "GET" and path == RESERVAS_PATH:
                 return (200, {"Content-Type": "text/html"}, page_html)
             if method == "GET" and path.startswith("/athlete/handlers/LoadClass.ashx"):
-                return (200, {"Content-Type": "text/json"}, b'{"Data": []}')
+                return (200, {"Content-Type": "text/json"}, b'{"ToDay": 1795564800, "Data": []}')
             return (404, {}, b"")
         return handler
 
@@ -420,7 +420,7 @@ def test_bad_wbauth_value_is_unexpected():
             if method == "GET" and path == RESERVAS_PATH:
                 return (200, {"Content-Type": "text/html"}, f"<html>{idu}</html>".encode())
             if method == "GET" and path.startswith("/athlete/handlers/LoadClass.ashx"):
-                return (200, {"Content-Type": "text/json"}, b'{"Data": []}')
+                return (200, {"Content-Type": "text/json"}, b'{"ToDay": 1795564800, "Data": []}')
             return (404, {}, b"")
         return handler
 
@@ -495,7 +495,7 @@ def test_redirect_limit_five_succeeds_six_fails():
             if method == "GET" and path == RESERVAS_PATH:
                 return (200, {"Content-Type": "text/html"}, f"<html>{idu}</html>".encode())
             if method == "GET" and path.startswith("/athlete/handlers/LoadClass.ashx"):
-                return (200, {"Content-Type": "text/json"}, b'{"Data": []}')
+                return (200, {"Content-Type": "text/json"}, b'{"ToDay": 1795564800, "Data": []}')
             return (404, {}, b"")
         return handler
 
@@ -628,7 +628,7 @@ def test_form_post_referer_uses_page_url_after_redirect():
         if method == "GET" and path == RESERVAS_PATH:
             return (200, {"Content-Type": "text/html"}, f"<html>{idu}</html>".encode())
         if method == "GET" and path.startswith("/athlete/handlers/LoadClass.ashx"):
-            return (200, {"Content-Type": "text/json"}, b'{"Data": []}')
+            return (200, {"Content-Type": "text/json"}, b'{"ToDay": 1795564800, "Data": []}')
         return (404, {}, b"")
 
     with _MiniServer(handler) as srv:

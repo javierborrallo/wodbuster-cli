@@ -9,10 +9,10 @@ from .models import GymClass, Outcome
 
 
 def normalise(name: str) -> str:
-    """Remove accents and case, then outer spaces and trailing stars and dots."""
+    """Remove accents, case and symbols. A run of symbols or spaces becomes one space."""
     decomposed = unicodedata.normalize("NFKD", name)
     plain = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return plain.casefold().lstrip().rstrip(" *.")
+    return " ".join("".join(c if c.isalnum() else " " for c in plain.casefold()).split())
 
 
 @dataclass(frozen=True)
@@ -27,12 +27,14 @@ def _minute(at: time) -> tuple[int, int]:
 
 
 def find(classes: Sequence[GymClass], at: time, activity: str) -> Match:
-    """Find the one class at the time with the same normalised name."""
+    """Find the one class at the time with the same text, or else with the same normalised name."""
     wanted = normalise(activity)
     same_time = [c for c in classes if _minute(c.time) == _minute(at)]
     if not wanted:
         return Match(None, Outcome.NO_MATCH, tuple(same_time))
-    found = [c for c in same_time if normalise(c.activity) == wanted]
+    found = [c for c in same_time if c.activity == activity]
+    if not found:
+        found = [c for c in same_time if normalise(c.activity) == wanted]
     if len(found) == 1:
         return Match(found[0], None, ())
     if found:

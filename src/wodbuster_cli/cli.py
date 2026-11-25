@@ -282,8 +282,7 @@ class _Run:
             collected.box, collected.email, collected.password, collected.remember,
             today=moment.astimezone(zone).date(), endpoints=self.endpoints)
         store.save(path, saved)
-        emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, moment)})
-        return EXIT_OK
+        return self._report_login(saved, moment)
 
     def _prepared_path(self) -> Path:
         path = store.session_path(self.env)
@@ -311,7 +310,14 @@ class _Run:
 
         web.serve(submit, announce=announce, open_url=self.open_url, timeout=self.web_timeout)
         saved = saved_box[0]
-        emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, self.now())})
+        return self._report_login(saved, self.now())
+
+    def _report_login(self, saved: store.SavedSession, moment: datetime) -> int:
+        """Write the result of a saved login. A write failure does not change the exit code."""
+        try:
+            emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, moment)})
+        except (OSError, ValueError):
+            pass
         return EXIT_OK
 
     def _with_service(self, args: argparse.Namespace) -> int:

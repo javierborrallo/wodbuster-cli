@@ -298,7 +298,8 @@ class StubServer:
                 for item in self._classes.values():
                     if _ticks(item.date) == ticks:
                         hours.setdefault(item.time, []).append(self._value(item))
-            return {"Data": [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)]}
+            return {"ToDay": ticks,
+                    "Data": [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)]}
 
     @staticmethod
     def _value(item: _Class) -> dict:

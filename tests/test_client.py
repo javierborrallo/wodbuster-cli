@@ -31,7 +31,7 @@ def valor(**changes):
 
 
 def day_body(*hours):
-    return json.dumps({"Data": [{"Hora": h, "Valores": v} for h, v in hours]})
+    return json.dumps({"ToDay": ticks_of(DAY), "Data": [{"Hora": h, "Valores": v} for h, v in hours]})
 
 
 def one(**changes):
@@ -413,12 +413,12 @@ def test_undecodable_body_is_unexpected():
 # Shape of the day.
 
 DAYS = {
-    "data_null": '{"Data": null}',
+    "data_null": '{"ToDay": 1795564800, "Data": null}',
     "no_data": "{}",
     "top_list": "[]",
     "top_null": "null",
-    "hour_not_dict": '{"Data": [1]}',
-    "hora_missing": '{"Data": [{"Valores": []}]}',
+    "hour_not_dict": '{"ToDay": 1795564800, "Data": [1]}',
+    "hora_missing": '{"ToDay": 1795564800, "Data": [{"Valores": []}]}',
     "hora_short": day_body(("09:00", [valor()])),
     "hora_bad": day_body(("9:00:00", [valor()])),
     "hora_range": day_body(("25:00:00", [valor()])),
@@ -427,12 +427,12 @@ DAYS = {
     "hora_arabic_digits": day_body(("\u0660\u0669:00:00", [valor()])),
     "hora_fullwidth_digits": day_body(("\uff10\uff19:\uff10\uff10:\uff10\uff10", [valor()])),
     "hora_trailing_newline": day_body(("09:00:00\n", [valor()])),
-    "hora_number": '{"Data": [{"Hora": 9, "Valores": []}]}',
-    "valores_missing": '{"Data": [{"Hora": "09:00:00"}]}',
-    "valores_dict": '{"Data": [{"Hora": "09:00:00", "Valores": {}}]}',
-    "item_not_dict": '{"Data": [{"Hora": "09:00:00", "Valores": [1]}]}',
-    "valor_missing": '{"Data": [{"Hora": "09:00:00", "Valores": [{"TipoEstado": "Inscribible"}]}]}',
-    "estado_missing": '{"Data": [{"Hora": "09:00:00", "Valores": [{"Valor": {}}]}]}',
+    "hora_number": '{"ToDay": 1795564800, "Data": [{"Hora": 9, "Valores": []}]}',
+    "valores_missing": '{"ToDay": 1795564800, "Data": [{"Hora": "09:00:00"}]}',
+    "valores_dict": '{"ToDay": 1795564800, "Data": [{"Hora": "09:00:00", "Valores": {}}]}',
+    "item_not_dict": '{"ToDay": 1795564800, "Data": [{"Hora": "09:00:00", "Valores": [1]}]}',
+    "valor_missing": '{"ToDay": 1795564800, "Data": [{"Hora": "09:00:00", "Valores": [{"TipoEstado": "Inscribible"}]}]}',
+    "estado_missing": '{"ToDay": 1795564800, "Data": [{"Hora": "09:00:00", "Valores": [{"Valor": {}}]}]}',
     "estado_number": day_body(("09:00:00", [{**valor(), "TipoEstado": 1}])),
     "nombre_missing": day_body(("09:00:00", [{"TipoEstado": "x", "Valor": {"Id": 1, "Plazas": 2, "AtletasEntrenando": []}}])),
     "nombre_empty": one(Nombre=""),
@@ -463,6 +463,30 @@ def test_malformed_day_is_unexpected(body):
     assert_clean(info.value, server.session)
 
 
+WRONG_DAYS = {
+    "missing": "{}", "null": '{"ToDay": null}', "bool": '{"ToDay": true}', "list": '{"ToDay": []}',
+    "float": '{"ToDay": 1795564800.0}', "day_before": '{"ToDay": 1795478400}', "day_after": '{"ToDay": 1795651200}',
+    "text_of_another_day": '{"ToDay": "1795651200"}', "text_with_space": '{"ToDay": " 1795564800"}',
+    "fullwidth_text": json.dumps({"ToDay": "\uff11795564800"}),
+}
+
+
+@pytest.mark.parametrize("today", WRONG_DAYS.values(), ids=WRONG_DAYS.keys())
+def test_answer_that_is_not_for_the_requested_day_is_unexpected(today):
+    body = json.dumps({**json.loads(one()), "ToDay": MARKER} | json.loads(today))
+    if today == "{}":
+        body = json.dumps({"Data": json.loads(one())["Data"]})
+    with Canned(json_reply(body)) as server, WodBusterClient(server.session) as client:
+        with pytest.raises(UnexpectedResponse) as info:
+            client.load_day(DAY)
+    assert_clean(info.value, server.session)
+
+
+@pytest.mark.parametrize("today", [1795564800, "1795564800"])
+def test_answer_for_the_requested_day_is_accepted(today):
+    assert len(load_from(json_reply(json.dumps({**json.loads(one()), "ToDay": today})))) == 1
+
+
 def test_missing_atletas_is_unexpected():
     value = valor()
     del value["Valor"]["AtletasEntrenando"]
@@ -484,13 +508,13 @@ def test_booked_is_the_length_of_the_list():
 NASTY = {
     "invalid_json": b"{not json " + MARKER.encode(),
     "empty": b"",
-    "invalid_utf8": b'{"Data": "\xff\xfe' + MARKER.encode() + b'"}',
+    "invalid_utf8": b'{"ToDay": 1795564800, "Data": "\xff\xfe' + MARKER.encode() + b'"}',
     "deep_list": b"[" * 200000 + b"]" * 200000,
     "deep_object": b'{"a":' * 100000 + b"1" + b"}" * 100000,
-    "nan": b'{"Data": [{"Hora": "09:00:00", "Valores": [{"TipoEstado": "x", "Valor": {"Id": 1, "Nombre": "A", "Plazas": NaN, "AtletasEntrenando": []}}]}]}',
-    "infinity": b'{"Data": [], "x": Infinity}',
-    "huge_exponent": b'{"Data": [], "x": 1e999}',
-    "huge_int": b'{"Data": [], "x": ' + b"9" * 6000 + b"}",
+    "nan": b'{"ToDay": 1795564800, "Data": [{"Hora": "09:00:00", "Valores": [{"TipoEstado": "x", "Valor": {"Id": 1, "Nombre": "A", "Plazas": NaN, "AtletasEntrenando": []}}]}]}',
+    "infinity": b'{"ToDay": 1795564800, "Data": [], "x": Infinity}',
+    "huge_exponent": b'{"ToDay": 1795564800, "Data": [], "x": 1e999}',
+    "huge_int": b'{"ToDay": 1795564800, "Data": [], "x": ' + b"9" * 6000 + b"}",
 }
 
 
@@ -580,4 +604,4 @@ def test_client_repr_holds_no_secret(platform):
 
 
 def test_byte_order_mark_is_accepted():
-    assert load_from(json_reply(b"\xef\xbb\xbf" + b'{"Data": []}')) == ()
+    assert load_from(json_reply(b"\xef\xbb\xbf" + b'{"ToDay": 1795564800, "Data": []}')) == ()

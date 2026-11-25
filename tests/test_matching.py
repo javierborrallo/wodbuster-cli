@@ -23,6 +23,13 @@ def gym(id, at, activity):
         ("  CrossFit", "crossfit"),
         ("Cross Fit", "cross fit"),
         ("", ""),
+        ("Hyrox-", "hyrox"),
+        ("*Rookies", "rookies"),
+        ("Cross - Fit", "cross fit"),
+        ("CrossFit (Kids)", "crossfit kids"),
+        ("\u00a1Hyrox! \U0001f525", "hyrox"),
+        ("Open_Box", "open box"),
+        ("* - .", ""),
     ],
 )
 def test_normalise(raw, expected):
@@ -71,13 +78,28 @@ def test_empty_activity_is_no_match():
     assert find(classes, time(11, 0), "").alternatives == ()
 
 
-def test_leading_star_does_not_match():
-    classes = [gym("1", time(9, 0), "Rookies")]
-    match = find(classes, time(9, 0), "*Rookies")
-    assert match.gym_class is None
-    assert match.outcome is Outcome.NO_MATCH
-    assert match.alternatives == (classes[0],)
-    assert find([gym("2", time(9, 0), "*Rookies")], time(9, 0), "Rookies").gym_class is None
+def test_symbols_do_not_matter():
+    classes = [gym("1", time(9, 0), "Hyrox-"), gym("2", time(9, 0), "*Rookies")]
+    assert find(classes, time(9, 0), "hyrox").gym_class is classes[0]
+    assert find(classes, time(9, 0), "Rookies").gym_class is classes[1]
+
+
+def test_exact_text_wins_over_another_name_with_symbols():
+    classes = [gym("1", time(9, 0), "Hyrox"), gym("2", time(9, 0), "Hyrox-")]
+    assert find(classes, time(9, 0), "Hyrox").gym_class is classes[0]
+    assert find(classes, time(9, 0), "Hyrox-").gym_class is classes[1]
+    match = find(classes, time(9, 0), "hyrox")
+    assert match == Match(None, Outcome.AMBIGUOUS, tuple(classes))
+
+
+def test_exact_text_at_another_time_does_not_count():
+    classes = [gym("1", time(9, 0), "Hyrox"), gym("2", time(10, 0), "Hyrox-")]
+    assert find(classes, time(9, 0), "Hyrox-").gym_class is classes[0]
+
+
+def test_two_classes_with_the_exact_text_are_ambiguous():
+    classes = [gym("1", time(9, 0), "Hyrox-"), gym("2", time(9, 0), "Hyrox-"), gym("3", time(9, 0), "Hyrox")]
+    assert find(classes, time(9, 0), "Hyrox-") == Match(None, Outcome.AMBIGUOUS, (classes[0], classes[1]))
 
 
 def test_casefold_equates_sharp_s_and_ss():
@@ -117,7 +139,7 @@ def test_two_identical_classes_are_ambiguous():
     a = gym("1", time(9, 0), "Alpha")
     b = gym("2", time(9, 0), "alpha*")
     c = gym("3", time(10, 0), "Alpha")
-    match = find([a, b, c], time(9, 0), "Alpha")
+    match = find([a, b, c], time(9, 0), "ALPHA")
     assert match.gym_class is None
     assert match.outcome is Outcome.AMBIGUOUS
     assert match.alternatives == (a, b)
