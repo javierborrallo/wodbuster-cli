@@ -62,7 +62,7 @@ Class states:
 
 Results of book and cancel (field "outcome"):
   done, rejected, unknown, already_booked, full, finished, not_booked,
-  needs_consent, unsupported_state, date_mismatch, no_match, ambiguous.
+  unsupported_state, date_mismatch, no_match, ambiguous.
   Every result goes to stdout, whatever the exit code.
 
 Exit codes:
@@ -73,8 +73,7 @@ Exit codes:
   4  blocked, platform unreachable, or unexpected response
   5  unknown: the platform may have changed. Check it. Do not retry.
 
-Cancelling a full class can lose the spot. Ask the person before you use
---accept-losing-spot.
+Cancelling a full class can lose the spot. Ask the person first.
 
 Login choices. A login has limited attempts: ask the person before another one.
   wodbuster auth login               prompts for box, email and password
@@ -152,9 +151,6 @@ def build_parser(out: TextIO | None) -> argparse.ArgumentParser:
     _class_arguments(book)
     cancel = commands.add_parser("cancel", out=out, help="cancel a booking")
     _class_arguments(cancel)
-    cancel.add_argument("--accept-losing-spot", action="store_true",
-                        help="cancel even when the class is full and the spot may be lost; "
-                             "ask the person first")
     auth = commands.add_parser("auth", out=out, help="login and session")
     auth_commands = auth.add_subparsers(dest="auth_command", metavar="AUTH_COMMAND", required=True)
     login = auth_commands.add_parser("login", out=out, help="log in on the terminal or local page and save the session")
@@ -338,8 +334,7 @@ class _Run:
             if args.command == "book":
                 result = service.book(args.date, args.weekday, args.time, args.activity)
             else:
-                result = service.cancel(args.date, args.weekday, args.time, args.activity,
-                                        accept_losing_spot=args.accept_losing_spot)
+                result = service.cancel(args.date, args.weekday, args.time, args.activity)
             emit(self.out, _result_json(result))
             return _exit_of_result(result)
 

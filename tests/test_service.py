@@ -20,12 +20,12 @@ def make(platform, action, **kw):
     return platform.add_class(DAY, AT, "CrossFit", state=state, **kw)
 
 
-def run(platform, action, consent=False, timeout=5.0, weekday="Wednesday"):
+def run(platform, action, timeout=5.0, weekday="Wednesday"):
     with WodBusterClient(platform.session, timeout=timeout) as client:
         service = BookingService(client)
         if action is Action.BOOK:
             return service.book(DAY, weekday, AT, "crossfit*")
-        return service.cancel(DAY, weekday, AT, "crossfit*", consent)
+        return service.cancel(DAY, weekday, AT, "crossfit*")
 
 
 @pytest.mark.parametrize("action", list(Action))
@@ -73,26 +73,17 @@ def test_full_class_message_denies_waiting_list(platform):
     assert "nobody was put on a waiting list" in run(platform, Action.BOOK).message
 
 
-@pytest.mark.parametrize("consent", [False, 1, "yes", None])
-def test_cancel_full_needs_exact_consent(platform, consent):
-    cid = platform.add_class(DAY, AT, "CrossFit", capacity=3, booked=2, state=BOOKED)
-    result = run(platform, Action.CANCEL, consent)
-    assert (result.outcome, platform.write_count, platform.state_of(cid)) == (O.NEEDS_CONSENT, 0, BOOKED)
-    assert "full" in result.message and "lost" in result.message
+@pytest.mark.parametrize("booked, final", [(2, FREE), (3, FULL_STATE)])
+def test_cancel_full(platform, booked, final):
+    cid = platform.add_class(DAY, AT, "CrossFit", capacity=3, booked=booked, state=BOOKED)
+    result = run(platform, Action.CANCEL)
+    assert (result.outcome, platform.write_count, platform.state_of(cid)) == (O.DONE, 1, final)
+    assert "The class was full, so you may not get the spot back." in result.message
 
 
-def test_cancel_with_consent_into_waiting_state_is_done(platform):
-    cid = platform.add_class(DAY, AT, "CrossFit", capacity=3, booked=3, state=BOOKED)
-    result = run(platform, Action.CANCEL, True)
-    assert (result.outcome, platform.write_count, platform.state_of(cid)) == (O.DONE, 1, FULL_STATE)
-    assert result.gym_class.state == FULL_STATE
-    assert result.gym_class.full
-
-
-def test_cancel_full_with_consent(platform):
-    cid = platform.add_class(DAY, AT, "CrossFit", capacity=3, booked=2, state=BOOKED)
-    assert run(platform, Action.CANCEL, True).outcome is O.DONE
-    assert (platform.write_count, platform.state_of(cid)) == (1, FREE)
+def test_cancel_class_with_spots_has_no_warning(platform):
+    platform.add_class(DAY, AT, "CrossFit", state=BOOKED)
+    assert "full" not in run(platform, Action.CANCEL).message
 
 
 @pytest.mark.parametrize("names, outcome, count", [
@@ -234,7 +225,7 @@ def test_unknown_after_identity_change_carries_latest_class(platform, action, ch
 def test_rejected_cancel_on_a_full_class_has_no_full_now(platform):
     cid = platform.add_class(DAY, AT, "CrossFit", capacity=3, booked=3, state=BOOKED)
     platform.fail_next(CANCEL, Failure.REJECT)
-    result = run(platform, Action.CANCEL, True)
+    result = run(platform, Action.CANCEL)
     assert (result.outcome, platform.state_of(cid)) == (O.REJECTED, BOOKED)
     assert result.gym_class.full
     assert result.message == f"The platform rejected the request: {result.gym_class.label}."
@@ -249,7 +240,7 @@ def test_non_string_activity_is_no_match_with_no_request(platform, action, activ
         if action is Action.BOOK:
             result = service.book(DAY, "Wednesday", AT, activity)
         else:
-            result = service.cancel(DAY, "Wednesday", AT, activity, True)
+            result = service.cancel(DAY, "Wednesday", AT, activity)
     assert (result.outcome, result.action) == (O.NO_MATCH, action)
     assert platform.requests == []
     assert "Wednesday" in result.message and "2026-11-25" in result.message

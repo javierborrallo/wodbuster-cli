@@ -43,11 +43,10 @@ def test_label_ignores_locale():
 
 
 def test_outcome_values():
-    assert Outcome.NEEDS_CONSENT == "needs_consent"
     assert Outcome.ALREADY_BOOKED.value == "already_booked"
     assert {o.value for o in Outcome} == {
         "done", "rejected", "unknown", "already_booked", "full", "finished",
-        "not_booked", "needs_consent", "unsupported_state", "date_mismatch",
+        "not_booked", "unsupported_state", "date_mismatch",
         "no_match", "ambiguous",
     }
 

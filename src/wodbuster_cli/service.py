@@ -29,14 +29,12 @@ class BookingService:
         return self._client.load_day(day)
 
     def book(self, day: date, weekday: str, at: time, activity: str) -> Result:
-        return self._run(Action.BOOK, day, weekday, at, activity, False)
+        return self._run(Action.BOOK, day, weekday, at, activity)
 
-    def cancel(self, day: date, weekday: str, at: time, activity: str,
-               accept_losing_spot: bool = False) -> Result:
-        return self._run(Action.CANCEL, day, weekday, at, activity, accept_losing_spot is True)
+    def cancel(self, day: date, weekday: str, at: time, activity: str) -> Result:
+        return self._run(Action.CANCEL, day, weekday, at, activity)
 
-    def _run(self, action: Action, day: date, weekday: str, at: time, activity: str,
-             consent: bool) -> Result:
+    def _run(self, action: Action, day: date, weekday: str, at: time, activity: str) -> Result:
         requested = f"{activity}, {weekday} {day.isoformat()} {at.hour:02d}:{at.minute:02d}"
         if not isinstance(weekday, str) or weekday.casefold() != WEEKDAYS[day.weekday()].casefold():
             return Result(Outcome.DATE_MISMATCH, action,
@@ -50,13 +48,13 @@ class BookingService:
             return Result(match.outcome, action, alternatives=match.alternatives,
                           message=f"{text}: {requested}.")
         gym_class = match.gym_class
-        early = self._precheck(action, gym_class, consent)
+        early = self._precheck(action, gym_class)
         if early is not None:
             return early
         return self._write(action, gym_class)
 
     @staticmethod
-    def _precheck(action: Action, c: GymClass, consent: bool) -> Result | None:
+    def _precheck(action: Action, c: GymClass) -> Result | None:
         def result(outcome: Outcome, text: str) -> Result:
             return Result(outcome, action, c, message=f"{text}: {c.label}.")
 
@@ -73,9 +71,6 @@ class BookingService:
             return result(Outcome.NOT_BOOKED, "You are not booked")
         if state != BOOKED:
             return result(Outcome.UNSUPPORTED_STATE, "The class state is not supported")
-        if c.full and not consent:
-            return result(Outcome.NEEDS_CONSENT,
-                          "The class is full and the spot may be lost if you cancel")
         return None
 
     def _write(self, action: Action, before: GymClass) -> Result:
@@ -100,7 +95,10 @@ class BookingService:
         else:
             full_now = action is Action.BOOK and after.full
             text = "The platform rejected the request" + (" and the class is full now" if full_now else "")
-        return Result(outcome, action, after, message=f"{text}: {after.label}.")
+        message = f"{text}: {after.label}."
+        if outcome is Outcome.DONE and action is Action.CANCEL and before.full:
+            message += " The class was full, so you may not get the spot back."
+        return Result(outcome, action, after, message=message)
 
     @staticmethod
     def _judge(action: Action, before: GymClass, after: GymClass, reply: WriteReply | None) -> Outcome:

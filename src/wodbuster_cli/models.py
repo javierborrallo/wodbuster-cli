@@ -20,7 +20,6 @@ class Outcome(StrEnum):
     FULL = "full"
     FINISHED = "finished"
     NOT_BOOKED = "not_booked"
-    NEEDS_CONSENT = "needs_consent"
     UNSUPPORTED_STATE = "unsupported_state"
     DATE_MISMATCH = "date_mismatch"
     NO_MATCH = "no_match"

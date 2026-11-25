@@ -154,9 +154,6 @@ def test_cancel_full(platform):
     env = env_of(platform)
     argv = ["cancel", "2026-11-25", "Wednesday", "09:00", "Full"]
     code, out, _ = run(argv, env)
-    assert code == 1 and one_json(out)["outcome"] == "needs_consent"
-    assert platform.write_count == 0
-    code, out, _ = run([*argv, "--accept-losing-spot"], env)
     assert code == 0 and one_json(out)["outcome"] == "done"
     assert platform.write_count == 1
 
@@ -196,6 +193,7 @@ def test_book_first_read_keeps_exit_code(platform, failure, code, name):
     ["book", "2026-11-25", "Wednesday", "17:61", "X"],
     ["book", "2026-11-25", "Wednesday", "17:30"],
     ["book", "2026-11-25", "Wednesday", "17:30", "X", "--accept-losing-spot"],
+    ["cancel", "2026-11-25", "Wednesday", "17:30", "X", "--accept-losing-spot"],
     ["auth"], ["auth", "status", "--bad"], ["cancel", "--accept", "2026-11-25"],
 ])
 def test_usage(platform, argv):
@@ -275,7 +273,7 @@ def test_help():
     code, out, err = run(["--help"], {})
     assert code == 0 and err == ""
     assert not out.lstrip().startswith("{")
-    for word in ("0", "1", "2", "3", "4", "5", "--accept-losing-spot", "ask", "auth login --web",
+    for word in ("0", "1", "2", "3", "4", "5", "ask", "auth login --web",
                  "Inscribible", "Borrable", "Avisable", "Finalizada", "unknown",
                  "background", "URL", "10-minute"):
         assert word in out
