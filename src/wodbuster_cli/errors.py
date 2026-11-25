@@ -23,3 +23,7 @@ class Unreachable(BookingError):
 
 class ConfigError(BookingError):
     code = "config_error"
+
+
+class UsageError(BookingError):
+    code = "usage_error"

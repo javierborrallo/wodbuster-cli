@@ -1,0 +1,288 @@
+"""Command line: parse arguments, call the core, print JSON, return an exit code."""
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime, time
+from typing import Any, TextIO
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import store
+from .client import WodBusterClient
+from .errors import (
+    BookingError, Blocked, ConfigError, SessionExpired, UnexpectedResponse, UsageError, Unreachable,
+)
+from .models import WEEKDAYS, Action, GymClass, Outcome, Result
+from .service import BookingService
+
+ENV_TZ = "WODBUSTER_TZ"
+DEFAULT_TZ = "Europe/Madrid"
+DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+TIME_PATTERN = re.compile(r"\d{2}:\d{2}", re.ASCII)
+SECONDS_PER_DAY = 86400
+UNKNOWN_MESSAGE = "The result is unknown. Check the platform before trying again."
+
+EXIT_OK = 0
+EXIT_NOT_DONE = 1
+EXIT_USAGE = 2
+EXIT_SESSION = 3
+EXIT_PLATFORM = 4
+EXIT_UNKNOWN = 5
+EXIT_OF_ERROR: dict[type[BookingError], int] = {
+    UsageError: EXIT_USAGE,
+    ConfigError: EXIT_SESSION,
+    SessionExpired: EXIT_SESSION,
+    Blocked: EXIT_PLATFORM,
+    Unreachable: EXIT_PLATFORM,
+    UnexpectedResponse: EXIT_PLATFORM,
+}
+
+DESCRIPTION = """\
+Unofficial command line tool to list, book and cancel classes on WodBuster.
+Every command prints one JSON object on stdout. Errors are JSON on stderr.
+"""
+
+EPILOG = """\
+Class states:
+  Inscribible  open: you can book it
+  Borrable     you are booked: you can cancel it
+  Avisable     full: a booking puts nobody on the waiting list
+  Finalizada   finished
+
+Results of book and cancel (field "outcome"):
+  done, rejected, unknown, already_booked, full, finished, not_booked,
+  needs_consent, unsupported_state, date_mismatch, no_match, ambiguous.
+  Every result goes to stdout, whatever the exit code.
+
+Exit codes:
+  0  listed, done, or logged in
+  1  not done: any outcome except done and unknown
+  2  usage error
+  3  session or configuration problem: missing, expired, login rejected
+  4  blocked, platform unreachable, or unexpected response
+  5  unknown: the platform may have changed. Check it. Do not retry.
+
+Cancelling a full class can lose the spot. Ask the person before you use
+--accept-losing-spot.
+
+Login choices. A login has limited attempts: ask the person before another one.
+  wodbuster auth login               prompts for box, email and password
+  wodbuster auth login --web         opens a local page for the person
+  wodbuster auth login --email-file F --password-file F --box HOST
+  Variables WODBUSTER_EMAIL, WODBUSTER_PASSWORD and WODBUSTER_BOX also work.
+
+Session: WODBUSTER_BASE_URL, WODBUSTER_WBAUTH and WODBUSTER_IDU together replace
+the session file. WODBUSTER_TZ sets the time zone of "today" (default Europe/Madrid).
+"""
+
+
+class _Stop(Exception):
+    """Raised by the parser to end the run with a status."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(status)
+        self.status = status
+
+
+class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, out: TextIO | None = None, **kwargs: Any) -> None:
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+        self._out = out
+
+    def print_help(self, file: TextIO | None = None) -> None:
+        super().print_help(self._out)
+
+    def error(self, message: str) -> Any:
+        if message.startswith("unrecognized arguments"):
+            message = "unrecognized arguments"
+        raise UsageError(message)
+
+    def exit(self, status: int = 0, message: str | None = None) -> Any:
+        raise _Stop(status)
+
+
+def _date(text: str) -> date:
+    if DATE_PATTERN.fullmatch(text):
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError("DATE must be a real date as YYYY-MM-DD")
+
+
+def _time(text: str) -> time:
+    if TIME_PATTERN.fullmatch(text):
+        try:
+            return time(int(text[:2]), int(text[3:]))
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError("TIME must be a real time as HH:MM")
+
+
+def _class_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("date", metavar="DATE", type=_date, help="day as YYYY-MM-DD")
+    parser.add_argument("weekday", metavar="WEEKDAY", help="English weekday name")
+    parser.add_argument("time", metavar="TIME", type=_time, help="start time as HH:MM")
+    parser.add_argument("activity", metavar="ACTIVITY", help="class name")
+
+
+def build_parser(out: TextIO) -> argparse.ArgumentParser:
+    parser = _Parser(prog="wodbuster", out=out, description=DESCRIPTION, epilog=EPILOG,
+                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    listing = commands.add_parser("list", out=out, help="list the classes of a day")
+    listing.add_argument("date", metavar="DATE", type=_date, help="day as YYYY-MM-DD")
+    book = commands.add_parser("book", out=out, help="book a class")
+    _class_arguments(book)
+    cancel = commands.add_parser("cancel", out=out, help="cancel a booking")
+    _class_arguments(cancel)
+    cancel.add_argument("--accept-losing-spot", action="store_true",
+                        help="cancel even when the class is full and the spot may be lost; "
+                             "ask the person first")
+    auth = commands.add_parser("auth", out=out, help="login and session")
+    auth_commands = auth.add_subparsers(dest="auth_command", metavar="AUTH_COMMAND", required=True)
+    auth_commands.add_parser("status", out=out, help="show the saved session; no request is sent")
+    return parser
+
+
+def emit(out: TextIO, body: Mapping[str, Any]) -> None:
+    out.write(json.dumps(body, ensure_ascii=False) + "\n")
+    out.flush()
+
+
+def emit_error(err: TextIO, code: str, message: str, **extra: Any) -> None:
+    emit(err, {"error": {"code": code, "message": message, **extra}})
+
+
+def _class_json(c: GymClass) -> dict[str, Any]:
+    return {
+        "date": c.date.isoformat(),
+        "weekday": WEEKDAYS[c.date.weekday()],
+        "time": f"{c.time.hour:02d}:{c.time.minute:02d}",
+        "activity": c.activity,
+        "capacity": c.capacity,
+        "booked": c.booked,
+        "full": c.full,
+        "state": c.state,
+    }
+
+
+def _result_json(r: Result) -> dict[str, Any]:
+    return {
+        "outcome": r.outcome.value,
+        "action": r.action.value,
+        "message": r.message,
+        "class": None if r.gym_class is None else _class_json(r.gym_class),
+        "alternatives": [_class_json(c) for c in r.alternatives],
+    }
+
+
+def _exit_of_result(result: Result) -> int:
+    if result.outcome is Outcome.DONE:
+        return EXIT_OK
+    return EXIT_UNKNOWN if result.outcome is Outcome.UNKNOWN else EXIT_NOT_DONE
+
+
+def _exit_of_error(error: BookingError) -> int:
+    for kind, status in EXIT_OF_ERROR.items():
+        if isinstance(error, kind):
+            return status
+    return EXIT_PLATFORM
+
+
+def _zone(env: Mapping[str, str]) -> ZoneInfo:
+    name = env.get(ENV_TZ, "") or DEFAULT_TZ
+    zone = None
+    try:
+        zone = ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        zone = None
+    if zone is None:
+        raise ConfigError(f"{ENV_TZ} is not a known time zone")
+    return zone
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class _Run:
+    """One command run. It records whether a write started."""
+
+    def __init__(self, env: Mapping[str, str], out: TextIO, now: Callable[[], datetime]) -> None:
+        self.env = env
+        self.out = out
+        self.now = now
+        self.write_started = False
+
+    def dispatch(self, args: argparse.Namespace) -> int:
+        if args.command == "auth":
+            return self._status()
+        return self._with_service(args)
+
+    def _status(self) -> int:
+        moment = self.now()
+        resolved = store.resolve(self.env, now=moment)
+        expires = resolved.expires
+        days_left = None if expires is None else math.floor((expires - moment).total_seconds() / SECONDS_PER_DAY)
+        emit(self.out, {
+            "logged_in": True,
+            "source": resolved.source,
+            "expires": None if expires is None else expires.isoformat(),
+            "days_left": days_left,
+        })
+        return EXIT_OK
+
+    def _with_service(self, args: argparse.Namespace) -> int:
+        moment = self.now()
+        zone = _zone(self.env)
+        resolved = store.resolve(self.env, now=moment)
+        with WodBusterClient(resolved.session) as client:
+            service = BookingService(client)
+            if args.command == "list":
+                classes = service.list_classes(args.date)
+                emit(self.out, {
+                    "today": moment.astimezone(zone).date().isoformat(),
+                    "date": args.date.isoformat(),
+                    "classes": [_class_json(c) for c in classes],
+                })
+                return EXIT_OK
+            self.write_started = True
+            if args.command == "book":
+                result = service.book(args.date, args.weekday, args.time, args.activity)
+            else:
+                result = service.cancel(args.date, args.weekday, args.time, args.activity,
+                                        accept_losing_spot=args.accept_losing_spot)
+            emit(self.out, _result_json(result))
+            return _exit_of_result(result)
+
+
+def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, stdin: TextIO,
+         now: Callable[[], datetime] = _utc_now) -> int:
+    """Run one command and return the exit code. Never raises."""
+    run = _Run(env, out, now)
+    try:
+        args = build_parser(out).parse_args(list(argv))
+        return run.dispatch(args)
+    except _Stop as stop:
+        return stop.status
+    except BookingError as error:
+        emit_error(err, error.code, str(error))
+        return _exit_of_error(error)
+    except (Exception, KeyboardInterrupt) as error:
+        interrupted = isinstance(error, KeyboardInterrupt)
+        if run.write_started:
+            emit_error(err, "unknown", UNKNOWN_MESSAGE)
+            return EXIT_UNKNOWN
+        emit_error(err, "interrupted" if interrupted else "internal_error",
+                   "The command was interrupted." if interrupted else "Unexpected internal error.")
+        return EXIT_PLATFORM
+
+
+def entry() -> None:
+    sys.exit(main(sys.argv[1:], os.environ, sys.stdout, sys.stderr, sys.stdin))
