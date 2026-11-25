@@ -35,3 +35,7 @@ class LoginRejected(BookingError):
     def __init__(self, message: str = "login rejected", *, attempts_left: int | None = None) -> None:
         super().__init__(message)
         self.attempts_left = attempts_left
+
+
+class LoginTimeout(BookingError):
+    code = "login_timeout"

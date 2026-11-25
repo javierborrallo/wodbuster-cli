@@ -3,8 +3,11 @@ import io
 import json
 import os
 import stat
+import threading
 from datetime import UTC, date, datetime, time, timedelta
+from urllib.parse import urlsplit
 
+import httpx
 import pytest
 
 from stub_server import LOAD, Failure, LoginMode
@@ -272,7 +275,8 @@ def test_help():
     assert code == 0 and err == ""
     assert not out.lstrip().startswith("{")
     for word in ("0", "1", "2", "3", "4", "5", "--accept-losing-spot", "ask", "auth login --web",
-                 "Inscribible", "Borrable", "Avisable", "Finalizada", "unknown"):
+                 "Inscribible", "Borrable", "Avisable", "Finalizada", "unknown",
+                 "background", "URL", "10-minute"):
         assert word in out
     code, out, err = run(["book", "--help"], {})
     assert code == 0 and err == "" and "ACTIVITY" in out
@@ -480,3 +484,201 @@ def test_auth_login_unwritable_directory_sends_nothing(tmp_path, platform):
         assert platform.login_requests == []
     finally:
         cfg.chmod(0o700)
+
+
+# Web login
+
+
+class _WatchingErr(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.url_ready = threading.Event()
+        self.url: str | None = None
+
+    def write(self, s):
+        res = super().write(s)
+        for line in self.getvalue().splitlines():
+            if line.startswith("http://127.0.0.1:"):
+                self.url = line.strip()
+                self.url_ready.set()
+        return res
+
+
+def _run_web_cli(argv, env, platform, *, now=real_now, web_timeout=5.0):
+    out = io.StringIO()
+    err = _WatchingErr()
+    opened: list[str] = []
+    result: list[int] = []
+
+    def target():
+        code = cli.main(
+            argv,
+            env,
+            out,
+            err,
+            io.StringIO(""),
+            now,
+            endpoints=platform.login_endpoints(),
+            open_url=opened.append,
+            web_timeout=web_timeout,
+        )
+        result.append(code)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread, err, out, opened, result
+
+
+def test_web_login(tmp_path, platform):
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    thread, err, out, opened, result = _run_web_cli(["auth", "login", "--web"], env, platform)
+    assert err.url_ready.wait(timeout=5.0)
+    url = err.url
+    assert url is not None
+    parts = urlsplit(url)
+    origin = f"http://127.0.0.1:{parts.port}"
+
+    with httpx.Client(trust_env=False, timeout=5.0) as client:
+        assert client.get(url).status_code == 200
+        page = client.post(
+            url,
+            data={"box": BOX, "email": EMAIL, "password": PASSWORD, "remember": "1"},
+            headers={"Origin": origin},
+        )
+        assert page.status_code == 200
+        assert "Logged in" in page.text
+        # Session is saved before the result page says "Logged in".
+        path = store.session_path(env)
+        assert path.exists()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    thread.join(timeout=5.0)
+    assert result == [0]
+    assert opened == [url]
+    body = one_json(out.getvalue())
+    assert set(body) == {"logged_in", "expires", "days_left"} and body["logged_in"] is True
+    assert err.getvalue().strip() == url
+    for secret in (EMAIL, PASSWORD, platform.session.auth, platform.session.idu):
+        assert secret not in out.getvalue() + err.getvalue()
+
+
+@pytest.mark.parametrize(
+    "option_args",
+    [
+        ["--email-file", "e"],
+        ["--password-file", "p"],
+        ["--box", BOX],
+        ["--no-remember"],
+    ],
+)
+def test_web_refuses_options(tmp_path, platform, option_args):
+    opened: list[str] = []
+    code, out, err = run(
+        ["auth", "login", "--web", *option_args],
+        {"XDG_CONFIG_HOME": str(tmp_path / "cfg")},
+        endpoints=platform.login_endpoints(),
+        open_url=opened.append,
+    )
+    assert code == 2 and out == ""
+    assert error_of(err)["code"] == "usage_error"
+    assert opened == []
+    assert platform.login_requests == []
+
+
+def test_web_ignores_environment_credentials(tmp_path, platform):
+    env = {
+        "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+        "WODBUSTER_BOX": "invalid.example.test",
+        "WODBUSTER_EMAIL": "env@example.test",
+        "WODBUSTER_PASSWORD": "env-password",
+    }
+    thread, err, out, opened, result = _run_web_cli(["auth", "login", "--web"], env, platform)
+    assert err.url_ready.wait(timeout=5.0)
+    url = err.url
+    origin = f"http://127.0.0.1:{urlsplit(url).port}"
+
+    with httpx.Client(trust_env=False, timeout=5.0) as client:
+        page = client.post(
+            url,
+            data={"box": BOX, "email": EMAIL, "password": PASSWORD, "remember": "1"},
+            headers={"Origin": origin},
+        )
+        assert "Logged in" in page.text
+
+    thread.join(timeout=5.0)
+    assert result == [0]
+    assert platform.login_posts[0][EMAIL_FIELD] == EMAIL
+    assert platform.login_posts[0][PASSWORD_FIELD] == PASSWORD
+    assert opened == [url]
+
+
+def test_web_timeout_exit_3(tmp_path, platform):
+    code, out, err = run(
+        ["auth", "login", "--web"],
+        {"XDG_CONFIG_HOME": str(tmp_path / "cfg")},
+        endpoints=platform.login_endpoints(),
+        open_url=lambda _u: None,
+        web_timeout=0.1,
+    )
+    assert code == 3 and out == ""
+    lines = err.strip().splitlines()
+    assert lines[0].startswith("http://127.0.0.1:")
+    assert error_of(lines[1] + "\n")["code"] == "login_timeout"
+
+
+def test_web_rejected_exit_3(tmp_path, platform):
+    platform.login_mode = LoginMode.REJECT
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    path = store.session_path(env)
+    store.save(path, store.SavedSession(Session("https://demo.wodbuster.com", "b" * 40, "a" * 32), None))
+    before = path.read_bytes()
+
+    thread, err, out, _, result = _run_web_cli(["auth", "login", "--web"], env, platform)
+    assert err.url_ready.wait(timeout=5.0)
+    url = err.url
+    origin = f"http://127.0.0.1:{urlsplit(url).port}"
+
+    with httpx.Client(trust_env=False, timeout=5.0) as client:
+        page = client.post(
+            url,
+            data={"box": BOX, "email": EMAIL, "password": PASSWORD},
+            headers={"Origin": origin},
+        )
+        assert "Login failed: login_rejected" in page.text
+        assert "4" in page.text
+
+    thread.join(timeout=5.0)
+    assert result == [3]
+    assert out.getvalue() == ""
+    lines = err.getvalue().strip().splitlines()
+    error = error_of(lines[1] + "\n")
+    assert error["code"] == "login_rejected" and error["attempts_left"] == 4
+    assert path.read_bytes() == before
+
+
+def test_web_prepare_and_zone_before_server(tmp_path, platform):
+    opened: list[str] = []
+    code, out, err = run(
+        ["auth", "login", "--web"],
+        {"XDG_CONFIG_HOME": str(tmp_path / "cfg"), "WODBUSTER_TZ": "Nowhere/City"},
+        endpoints=platform.login_endpoints(),
+        open_url=opened.append,
+    )
+    assert code == 3 and out == "" and error_of(err)["code"] == "config_error"
+    assert opened == []
+
+    if os.geteuid() != 0:
+        cfg = tmp_path / "locked"
+        cfg.mkdir()
+        cfg.chmod(0o500)
+        try:
+            code, out, err = run(
+                ["auth", "login", "--web"],
+                {"XDG_CONFIG_HOME": str(cfg)},
+                endpoints=platform.login_endpoints(),
+                open_url=opened.append,
+            )
+            assert code == 3 and out == "" and error_of(err)["code"] == "config_error"
+            assert opened == []
+        finally:
+            cfg.chmod(0o700)

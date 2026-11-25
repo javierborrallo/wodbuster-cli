@@ -8,14 +8,16 @@ import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time
+from pathlib import Path
 from typing import Any, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import credentials, store
+from . import credentials, store, web
 from . import login as platform_login
 from .client import WodBusterClient
 from .errors import (
-    BookingError, Blocked, ConfigError, LoginRejected, SessionExpired, UnexpectedResponse, UsageError, Unreachable,
+    BookingError, Blocked, ConfigError, LoginRejected, LoginTimeout, SessionExpired,
+    UnexpectedResponse, UsageError, Unreachable,
 )
 from .login import PLATFORM, Endpoints
 from .models import WEEKDAYS, Action, GymClass, Outcome, Result
@@ -40,6 +42,7 @@ EXIT_OF_ERROR: dict[type[BookingError], int] = {
     ConfigError: EXIT_SESSION,
     SessionExpired: EXIT_SESSION,
     LoginRejected: EXIT_SESSION,
+    LoginTimeout: EXIT_SESSION,
     Blocked: EXIT_PLATFORM,
     Unreachable: EXIT_PLATFORM,
     UnexpectedResponse: EXIT_PLATFORM,
@@ -75,7 +78,7 @@ Cancelling a full class can lose the spot. Ask the person before you use
 
 Login choices. A login has limited attempts: ask the person before another one.
   wodbuster auth login               prompts for box, email and password
-  wodbuster auth login --web         opens a local page for the person
+  wodbuster auth login --web         run in the background; give the person the URL (10-minute limit)
   wodbuster auth login --email-file F --password-file F --box HOST
   Variables WODBUSTER_EMAIL, WODBUSTER_PASSWORD and WODBUSTER_BOX also work.
 
@@ -152,7 +155,8 @@ def build_parser(out: TextIO) -> argparse.ArgumentParser:
                              "ask the person first")
     auth = commands.add_parser("auth", out=out, help="login and session")
     auth_commands = auth.add_subparsers(dest="auth_command", metavar="AUTH_COMMAND", required=True)
-    login = auth_commands.add_parser("login", out=out, help="log in on the terminal and save the session")
+    login = auth_commands.add_parser("login", out=out, help="log in on the terminal or local page and save the session")
+    login.add_argument("--web", action="store_true", help="open a local page in the browser")
     login.add_argument("--box", metavar="HOST", help="box host, for example mybox.wodbuster.com")
     login.add_argument("--email-file", metavar="FILE", help="read the email from this file")
     login.add_argument("--password-file", metavar="FILE", help="read the password from this file")
@@ -230,13 +234,17 @@ def _utc_now() -> datetime:
 class _Run:
     """One command run. It records whether a write started."""
 
-    def __init__(self, env: Mapping[str, str], out: TextIO, now: Callable[[], datetime],
-                 terminal: credentials.Terminal, endpoints: Endpoints) -> None:
+    def __init__(self, env: Mapping[str, str], out: TextIO, err: TextIO, now: Callable[[], datetime],
+                 terminal: credentials.Terminal, endpoints: Endpoints,
+                 open_url: Callable[[str], object], web_timeout: float) -> None:
         self.env = env
         self.out = out
+        self.err = err
         self.now = now
         self.terminal = terminal
         self.endpoints = endpoints
+        self.open_url = open_url
+        self.web_timeout = web_timeout
         self.write_started = False
 
     def dispatch(self, args: argparse.Namespace) -> int:
@@ -252,16 +260,40 @@ class _Run:
         return EXIT_OK
 
     def _login(self, args: argparse.Namespace) -> int:
+        if args.web and (args.box is not None or args.email_file is not None
+                         or args.password_file is not None or args.no_remember):
+            raise UsageError("--web cannot be combined with --box, --email-file, --password-file or --no-remember")
         moment = self.now()
         zone = _zone(self.env)
         path = store.session_path(self.env)
         store.prepare(path)
+        if args.web:
+            return self._web_login(path, zone)
         collected = credentials.collect(args, self.env, self.terminal)
         saved = platform_login.login(
             collected.box, collected.email, collected.password, collected.remember,
             today=moment.astimezone(zone).date(), endpoints=self.endpoints)
         store.save(path, saved)
         emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, moment)})
+        return EXIT_OK
+
+    def _web_login(self, path: Path, zone: ZoneInfo) -> int:
+        saved_box: list[store.SavedSession] = []
+
+        def submit(creds: credentials.Credentials) -> None:
+            saved = platform_login.login(
+                creds.box, creds.email, creds.password, creds.remember,
+                today=self.now().astimezone(zone).date(), endpoints=self.endpoints)
+            store.save(path, saved)
+            saved_box.append(saved)
+
+        def announce(url: str) -> None:
+            self.err.write(f"{url}\n")
+            self.err.flush()
+
+        web.serve(submit, announce=announce, open_url=self.open_url, timeout=self.web_timeout)
+        saved = saved_box[0]
+        emit(self.out, {"logged_in": True, **_expiry_json(saved.expires, self.now())})
         return EXIT_OK
 
     def _with_service(self, args: argparse.Namespace) -> int:
@@ -290,10 +322,11 @@ class _Run:
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, stdin: TextIO,
          now: Callable[[], datetime] = _utc_now, terminal: credentials.Terminal | None = None,
-         endpoints: Endpoints = PLATFORM) -> int:
+         endpoints: Endpoints = PLATFORM, open_url: Callable[[str], object] = web.open_browser,
+         web_timeout: float = 600.0) -> int:
     """Run one command and return the exit code. Never raises."""
-    run = _Run(env, out, now, terminal if terminal is not None else credentials.StreamTerminal(stdin, err),
-               endpoints)
+    run = _Run(env, out, err, now, terminal if terminal is not None else credentials.StreamTerminal(stdin, err),
+               endpoints, open_url, web_timeout)
     try:
         args = build_parser(out).parse_args(list(argv))
         return run.dispatch(args)
