@@ -76,6 +76,7 @@ def _media_type(response: httpx.Response) -> str:
 class WriteReply:
     correct: bool
     needs_approval: bool
+    needs_confirm: bool = False
 
 
 class WodBusterClient:
@@ -123,11 +124,25 @@ class WodBusterClient:
             classes += self._hour(day, hour, seen)
         return tuple(classes)
 
-    def send(self, action: Action, gym_class: GymClass) -> WriteReply | None:
+    def send(self, action: Action, gym_class: GymClass, *, confirm: bool = False) -> WriteReply | None:
         """Send one write request and read the reply. Return None for a waiting list reply."""
+        if confirm and action is not Action.CANCEL:
+            raise ValueError("confirm applies to cancel only")
         params = self._params(gym_class.date)
         params = {"id": gym_class.id, **params, "connectionId": ""}
+        if action is Action.CANCEL:
+            params["l"] = "1"
+            if confirm:
+                params["confirm"] = "1"
         body = self._get(HANDLER_OF[action], params)
+        if isinstance(body, dict) and "NeedConfirm" in body:
+            need = body["NeedConfirm"]
+            if not isinstance(need, bool):
+                raise _reject()
+            if need:
+                if action is Action.CANCEL and not confirm and "Res" not in body:
+                    return WriteReply(False, False, True)
+                raise _reject()
         if action in WAITLIST:
             if not isinstance(body, dict) or not isinstance(body.get("Data"), list):
                 raise _reject()
@@ -158,16 +173,18 @@ class WodBusterClient:
         url = f"{self._base_url}{HANDLERS_PATH}{handler}.ashx"
         response = None
         failure: type[Exception] | None = None
+        kind = ""
         try:
             response = self._http.get(url, params=params)
         except httpx.DecodingError:
             failure = UnexpectedResponse
-        except (httpx.HTTPError, httpx.InvalidURL, RuntimeError):
+        except (httpx.HTTPError, httpx.InvalidURL, RuntimeError) as error:
             failure = Unreachable
+            kind = type(error).__name__
         if failure is UnexpectedResponse:
             raise UnexpectedResponse("response body cannot be decoded")
         if failure is Unreachable or response is None:
-            raise Unreachable("platform is unreachable")
+            raise Unreachable(f"platform is unreachable ({kind})" if kind else "platform is unreachable")
         return self._read(response)
 
     def _read(self, response: httpx.Response) -> Any:

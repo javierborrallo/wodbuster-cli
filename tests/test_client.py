@@ -11,7 +11,7 @@ import pytest
 
 from wodbuster_cli.client import WodBusterClient, WriteReply
 from wodbuster_cli.errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
-from stub_server import Failure
+from stub_server import BOOK, CANCEL, JOIN, Failure
 from wodbuster_cli.models import Action, GymClass
 from wodbuster_cli.session import Session
 
@@ -271,7 +271,8 @@ def test_send_request_shape():
         query = server.query()
         assert len(server.requests) == 1
     assert urlsplit(path).path == "/athlete/handlers/Calendario_Borrar.ashx"
-    assert set(query) == {"ticks", "idu", "_", "id", "connectionId"}
+    assert set(query) == {"ticks", "idu", "_", "id", "connectionId", "l"}
+    assert query["l"] == ["1"]
     assert query["connectionId"] == [""]
     assert "connectionId=&" in path or path.endswith("connectionId=")
     assert query["id"] == ["42"]
@@ -606,3 +607,131 @@ def test_client_repr_holds_no_secret(platform):
 
 def test_byte_order_mark_is_accepted():
     assert load_from(json_reply(b"\xef\xbb\xbf" + b'{"ToDay": 1795564800, "Data": []}')) == ()
+
+
+# Late cancel.
+
+
+def booked_class(platform, **kw):
+    class_id = platform.add_class(DAY, time(9, 0), "Alpha", state="Borrable", **kw)
+    return class_id, gym(class_id)
+
+
+def test_cancel_sends_l_and_no_confirm(platform):
+    class_id, item = booked_class(platform)
+    with WodBusterClient(platform.session) as client:
+        client.send(Action.CANCEL, item)
+    assert platform.write_params[-1]["l"] == "1"
+    assert "confirm" not in platform.write_params[-1]
+
+
+def test_cancel_confirm_sends_confirm(platform):
+    class_id, item = booked_class(platform)
+    with WodBusterClient(platform.session) as client:
+        client.send(Action.CANCEL, item, confirm=True)
+    assert platform.write_params[-1]["l"] == "1"
+    assert platform.write_params[-1]["confirm"] == "1"
+
+
+def test_book_has_no_l(platform):
+    class_id = platform.add_class(DAY, time(9, 0), "Alpha")
+    with WodBusterClient(platform.session) as client:
+        client.send(Action.BOOK, gym(class_id))
+    assert "l" not in platform.write_params[-1]
+    assert "confirm" not in platform.write_params[-1]
+
+
+def test_late_reply(platform):
+    class_id, item = booked_class(platform, late=True)
+    with WodBusterClient(platform.session) as client:
+        assert client.send(Action.CANCEL, item) == WriteReply(False, False, True)
+    assert platform.state_of(class_id) == "Borrable"
+
+
+def test_late_reply_after_confirm_cancels(platform):
+    class_id, item = booked_class(platform, late=True)
+    with WodBusterClient(platform.session) as client:
+        assert client.send(Action.CANCEL, item, confirm=True) == WriteReply(True, False)
+    assert platform.state_of(class_id) == "Inscribible"
+
+
+def test_need_confirm_after_confirm_is_unexpected(platform):
+    class_id, item = booked_class(platform)
+    platform.fail_next(CANCEL, Failure.NEED_CONFIRM)
+    with WodBusterClient(platform.session) as client:
+        with pytest.raises(UnexpectedResponse):
+            client.send(Action.CANCEL, item, confirm=True)
+
+
+def test_need_confirm_on_book_is_unexpected(platform):
+    class_id = platform.add_class(DAY, time(9, 0), "Alpha")
+    platform.fail_next(BOOK, Failure.NEED_CONFIRM)
+    with WodBusterClient(platform.session) as client:
+        with pytest.raises(UnexpectedResponse):
+            client.send(Action.BOOK, gym(class_id))
+
+
+def test_need_confirm_on_join_is_unexpected(platform):
+    class_id = platform.add_class(DAY, time(9, 0), "Alpha", capacity=1, booked=1)
+    platform.fail_next(JOIN, Failure.NEED_CONFIRM)
+    with WodBusterClient(platform.session) as client:
+        with pytest.raises(UnexpectedResponse):
+            client.send(Action.JOIN, gym(class_id))
+
+
+def test_need_confirm_not_bool_is_unexpected(platform):
+    class_id, item = booked_class(platform)
+    platform.fail_next(CANCEL, Failure.NEED_CONFIRM_TEXT)
+    with WodBusterClient(platform.session) as client:
+        with pytest.raises(UnexpectedResponse):
+            client.send(Action.CANCEL, item)
+
+
+def test_confirm_on_book_is_value_error(platform):
+    class_id = platform.add_class(DAY, time(9, 0), "Alpha")
+    with WodBusterClient(platform.session) as client:
+        with pytest.raises(ValueError):
+            client.send(Action.BOOK, gym(class_id), confirm=True)
+    assert platform.write_count == 0
+
+
+def test_need_confirm_false_without_res_is_unexpected():
+    with Canned(json_reply('{"NeedConfirm": false}')) as server:
+        with WodBusterClient(server.session) as client:
+            with pytest.raises(UnexpectedResponse):
+                client.send(Action.CANCEL, gym())
+
+
+def test_need_confirm_false_with_res_is_read_as_today():
+    body = '{"NeedConfirm": false, "Res": {"EsCorrecto": true, "NeedAdminConfirm": false}}'
+    with Canned(json_reply(body)) as server:
+        with WodBusterClient(server.session) as client:
+            assert client.send(Action.CANCEL, gym()) == WriteReply(True, False)
+
+
+def test_need_confirm_with_res_is_unexpected():
+    body = '{"NeedConfirm": true, "Res": {"EsCorrecto": true, "NeedAdminConfirm": false}}'
+    with Canned(json_reply(body)) as server:
+        with WodBusterClient(server.session) as client:
+            with pytest.raises(UnexpectedResponse):
+                client.send(Action.CANCEL, gym())
+
+
+def test_unreachable_names_the_error(platform):
+    class_id = platform.add_class(DAY, time(9, 0), "Alpha")
+    platform.fail_next(BOOK, Failure.DROP_BEFORE)
+    with WodBusterClient(platform.session) as client:
+        with pytest.raises(Unreachable) as info:
+            client.send(Action.BOOK, gym(class_id))
+    assert str(info.value).startswith("platform is unreachable (")
+    assert str(info.value).endswith("Error)")
+    assert_clean(info.value, platform.session)
+
+
+def test_refused_connection_names_the_error():
+    session = Session("http://127.0.0.1:1", "c" * 40, "0123456789abcdef" * 2)
+    with WodBusterClient(session, timeout=1.0) as client:
+        with pytest.raises(Unreachable) as info:
+            client.load_day(DAY)
+    assert "(ConnectError)" in str(info.value)
+    assert_clean(info.value, session)
