@@ -788,3 +788,36 @@ def test_web_prepare_and_zone_before_server(tmp_path, platform):
             assert opened == []
         finally:
             cfg.chmod(0o700)
+
+
+# Late cancel.
+
+LATE_ARGV = ["cancel", "2026-11-25", "Wednesday", "17:30", "CrossFit"]
+
+
+def test_cancel_late_exit_1(platform):
+    platform.add_class(DAY, AT, "CrossFit", state=BOOKED, late=True)
+    code, out, _ = run(LATE_ARGV, env_of(platform))
+    assert code == 1 and one_json(out)["outcome"] == "late_cancel"
+
+
+def test_cancel_late_flag_exit_0(platform):
+    platform.add_class(DAY, AT, "CrossFit", state=BOOKED, late=True)
+    code, out, _ = run([*LATE_ARGV, "--late"], env_of(platform))
+    assert code == 0 and one_json(out)["outcome"] == "done"
+
+
+@pytest.mark.parametrize("argv", [
+    ["book", "2026-11-25", "Wednesday", "17:30", "CrossFit", "--late"],
+    ["waitlist", "join", "2026-11-25", "Wednesday", "17:30", "CrossFit", "--late"],
+])
+def test_late_flag_only_on_cancel(platform, argv):
+    code, out, err = run(argv, env_of(platform))
+    assert code == 2 and out == ""
+    assert error_of(err)["code"] == "usage_error"
+    assert platform.requests == []
+
+
+def test_help_mentions_late():
+    code, out, _ = run(["--help"], {})
+    assert code == 0 and "late_cancel" in out and "--late" in out

@@ -75,6 +75,7 @@ wodbuster cancel 2026-12-02 Wednesday 18:00 crossfit
 `book` and `cancel` ignore accents and case in class names and treat symbols as spaces, so `crossfit` finds
 `CrossFit+` and `hyrox` finds `Hyrox-`. Cancelling a full class can lose your spot;
 the result says so.
+If cancelling is late at your box, cancel answers late_cancel and changes nothing; cancel --late cancels and uses the credit.
 
 ## Waiting list
 

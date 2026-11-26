@@ -70,7 +70,7 @@ Waiting list:
 Results of book, cancel and waitlist (field "outcome"):
   done, rejected, unknown, already_booked, full, finished, not_booked,
   already_waiting, not_full, not_waiting, unsupported_state,
-  date_mismatch, no_match, ambiguous.
+  date_mismatch, no_match, ambiguous, late_cancel.
   Every result goes to stdout, whatever the exit code.
 
 Exit codes:
@@ -82,6 +82,7 @@ Exit codes:
   5  unknown: the platform may have changed. Check it. Do not retry.
 
 Cancelling a full class can lose the spot. Ask the person first.
+A late cancel answers late_cancel and changes nothing; ask the person, then run cancel again with --late.
 
 Login choices. A login has limited attempts: ask the person before another one.
   wodbuster auth login               prompts for box, email and password
@@ -159,6 +160,8 @@ def build_parser(out: TextIO | None) -> argparse.ArgumentParser:
     _class_arguments(book)
     cancel = commands.add_parser("cancel", out=out, help="cancel a booking")
     _class_arguments(cancel)
+    cancel.add_argument("--late", action="store_true",
+                        help="cancel even when it is late; the class then counts as attended and uses a credit")
     waitlist = commands.add_parser("waitlist", out=out, help="join or leave the waiting list of a class")
     waitlist_commands = waitlist.add_subparsers(dest="waitlist_command", metavar="WAITLIST_COMMAND", required=True)
     _class_arguments(waitlist_commands.add_parser("join", out=out, help="join the waiting list of a full class"))
@@ -346,9 +349,11 @@ class _Run:
             self.write_started = True
             if args.command == "waitlist":
                 write = service.join if args.waitlist_command == "join" else service.leave
+                result = write(args.date, args.weekday, args.time, args.activity)
+            elif args.command == "cancel":
+                result = service.cancel(args.date, args.weekday, args.time, args.activity, late=args.late)
             else:
-                write = service.book if args.command == "book" else service.cancel
-            result = write(args.date, args.weekday, args.time, args.activity)
+                result = service.book(args.date, args.weekday, args.time, args.activity)
             emit(self.out, _result_json(result))
             return _exit_of_result(result)
 

@@ -20,12 +20,12 @@ def make(platform, action, **kw):
     return platform.add_class(DAY, AT, "CrossFit", state=state, **kw)
 
 
-def run(platform, action, timeout=5.0, weekday="Wednesday"):
+def run(platform, action, timeout=5.0, weekday="Wednesday", late=False):
     with WodBusterClient(platform.session, timeout=timeout) as client:
         service = BookingService(client)
         if action is Action.BOOK:
             return service.book(DAY, weekday, AT, "crossfit*")
-        return service.cancel(DAY, weekday, AT, "crossfit*")
+        return service.cancel(DAY, weekday, AT, "crossfit*", late=late)
 
 
 @pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
@@ -311,3 +311,63 @@ def test_list_classes(platform):
     with WodBusterClient(platform.session) as client:
         listed = BookingService(client).list_classes(DAY)
     assert [c.activity for c in listed] == ["Hyrox", "CrossFit"]
+
+
+# Late cancel.
+
+
+def test_late_without_flag(platform):
+    cid = make(platform, Action.CANCEL, late=True)
+    result = run(platform, Action.CANCEL)
+    assert result.outcome is O.LATE_CANCEL
+    assert (platform.write_count, platform.state_of(cid)) == (1, BOOKED)
+    assert "--late" in result.message and result.gym_class.label in result.message
+    assert result.message == ("Cancelling now is late: the class counts as attended and uses a credit. "
+                              f"Run cancel again with --late to cancel anyway: {result.gym_class.label}.")
+
+
+def test_late_with_flag(platform):
+    cid = make(platform, Action.CANCEL, late=True)
+    result = run(platform, Action.CANCEL, late=True)
+    assert result.outcome is O.DONE
+    assert (platform.write_count, platform.state_of(cid)) == (2, FREE)
+    assert "confirm" not in platform.write_params[0]
+    assert platform.write_params[1]["confirm"] == "1"
+
+
+def test_flag_on_time(platform):
+    cid = make(platform, Action.CANCEL)
+    result = run(platform, Action.CANCEL, late=True)
+    assert result.outcome is O.DONE
+    assert (platform.write_count, platform.state_of(cid)) == (1, FREE)
+    assert "confirm" not in platform.write_params[0]
+
+
+def test_second_need_confirm(platform):
+    cid = make(platform, Action.CANCEL)
+    platform.fail_next(CANCEL, Failure.NEED_CONFIRM)
+    platform.after_write(lambda: platform.fail_next(CANCEL, Failure.NEED_CONFIRM))
+    result = run(platform, Action.CANCEL, late=True)
+    assert result.outcome is O.UNKNOWN
+    assert (platform.write_count, platform.state_of(cid)) == (2, BOOKED)
+    assert platform.requests[-1] == CANCEL
+
+
+def test_late_reply_but_state_moved(platform):
+    cid = make(platform, Action.CANCEL, late=True)
+    platform.after_write(lambda: platform.edit(cid, state=FREE))
+    assert run(platform, Action.CANCEL).outcome is O.UNKNOWN
+
+
+@pytest.mark.parametrize("failure, outcome", [
+    (Failure.DROP_BEFORE, O.UNKNOWN), (Failure.DROP_AFTER, O.DONE),
+    (Failure.BAD_JSON, O.UNKNOWN), (Failure.CHALLENGE, O.UNKNOWN),
+])
+def test_second_send_failure(platform, failure, outcome):
+    make(platform, Action.CANCEL, late=True)
+    platform.after_write(lambda: platform.fail_next(CANCEL, failure))
+    result = run(platform, Action.CANCEL, late=True)
+    assert result.outcome is outcome
+    assert platform.write_count == 2
+    if failure in (Failure.BAD_JSON, Failure.CHALLENGE):
+        assert platform.requests[-1] == CANCEL

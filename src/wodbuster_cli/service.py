@@ -33,8 +33,8 @@ class BookingService:
     def book(self, day: date, weekday: str, at: time, activity: str) -> Result:
         return self._run(Action.BOOK, day, weekday, at, activity)
 
-    def cancel(self, day: date, weekday: str, at: time, activity: str) -> Result:
-        return self._run(Action.CANCEL, day, weekday, at, activity)
+    def cancel(self, day: date, weekday: str, at: time, activity: str, *, late: bool = False) -> Result:
+        return self._run(Action.CANCEL, day, weekday, at, activity, late=late)
 
     def join(self, day: date, weekday: str, at: time, activity: str) -> Result:
         return self._run(Action.JOIN, day, weekday, at, activity)
@@ -42,7 +42,8 @@ class BookingService:
     def leave(self, day: date, weekday: str, at: time, activity: str) -> Result:
         return self._run(Action.LEAVE, day, weekday, at, activity)
 
-    def _run(self, action: Action, day: date, weekday: str, at: time, activity: str) -> Result:
+    def _run(self, action: Action, day: date, weekday: str, at: time, activity: str, *,
+             late: bool = False) -> Result:
         requested = f"{activity}, {weekday} {day.isoformat()} {at.hour:02d}:{at.minute:02d}"
         if not isinstance(weekday, str) or weekday.casefold() != WEEKDAYS[day.weekday()].casefold():
             return Result(Outcome.DATE_MISMATCH, action,
@@ -59,7 +60,7 @@ class BookingService:
         early = self._precheck(action, gym_class)
         if early is not None:
             return early
-        return self._write(action, gym_class)
+        return self._write(action, gym_class, late)
 
     @staticmethod
     def _precheck(action: Action, c: GymClass) -> Result | None:
@@ -99,7 +100,7 @@ class BookingService:
             return result(Outcome.UNSUPPORTED_STATE, "The class state is not supported")
         return None
 
-    def _write(self, action: Action, before: GymClass) -> Result:
+    def _write(self, action: Action, before: GymClass, late: bool = False) -> Result:
         reply: WriteReply | None = None
         try:
             reply = self._client.send(action, before)
@@ -107,6 +108,13 @@ class BookingService:
             pass
         except Exception:
             return self._unknown(action, before)
+        if late and reply is not None and reply.needs_confirm:
+            try:
+                reply = self._client.send(action, before, confirm=True)
+            except Unreachable:
+                reply = None
+            except Exception:
+                return self._unknown(action, before)
         try:
             after = next((c for c in self._client.load_day(before.date) if c.id == before.id), None)
         except Exception:
@@ -116,6 +124,10 @@ class BookingService:
         outcome = self._judge(action, before, after, reply)
         if outcome is Outcome.UNKNOWN:
             return self._unknown(action, after)
+        if outcome is Outcome.LATE_CANCEL:
+            return Result(outcome, action, after, message=(
+                "Cancelling now is late: the class counts as attended and uses a credit. "
+                f"Run cancel again with --late to cancel anyway: {after.label}."))
         if outcome is Outcome.DONE:
             text = DONE_TEXT[action]
             if action is Action.JOIN and after.state == BOOKED:
@@ -132,6 +144,9 @@ class BookingService:
     def _judge(action: Action, before: GymClass, after: GymClass, reply: WriteReply | None) -> Outcome:
         if not _same_class(before, after):
             return Outcome.UNKNOWN
+        if reply is not None and reply.needs_confirm:
+            late = not after.waiting and after.state == BOOKED
+            return Outcome.LATE_CANCEL if late else Outcome.UNKNOWN
         if action is Action.JOIN:
             expected = after.waiting or after.state == BOOKED
         elif action is Action.LEAVE:

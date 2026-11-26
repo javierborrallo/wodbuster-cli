@@ -29,6 +29,7 @@ class Outcome(StrEnum):
     DATE_MISMATCH = "date_mismatch"
     NO_MATCH = "no_match"
     AMBIGUOUS = "ambiguous"
+    LATE_CANCEL = "late_cancel"
 
 
 @dataclass(frozen=True)
