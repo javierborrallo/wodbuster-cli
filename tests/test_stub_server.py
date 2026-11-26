@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, time
 import httpx
 import pytest
 
-from stub_server import StubServer, Failure
+from stub_server import BOOK, CANCEL, StubServer, Failure
 
 DAY = date(2026, 11, 25)
 BASE = "/athlete/handlers/"
@@ -15,12 +15,13 @@ AJAX = {"X-Requested-With": "XMLHttpRequest"}
 
 
 def call(stub, handler, class_id=None, day=DAY, cookie=None, idu=None, timeout=5.0, headers=AJAX,
-         suffix=".ashx"):
+         suffix=".ashx", **extra):
     ticks = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp())
     params = {"ticks": ticks, "idu": idu or stub.session.idu, "_": 1}
     if handler != "LoadClass":
         params["id"] = class_id
         params["connectionId"] = ""
+        params.update(extra)
     cookies = {".WBAuth": cookie or stub.session.auth}
     with httpx.Client(trust_env=False, cookies=cookies, timeout=timeout, headers=headers) as client:
         return client.get(stub.session.base_url + f"{BASE}{handler}{suffix}", params=params)
@@ -437,3 +438,44 @@ def test_hook_errors_reach_the_test():
             cookies = {"Cookie": f".WBAuth={stub.session.auth}", **AJAX}
             url = f"{stub.session.base_url}/athlete/handlers/Calendario_Inscribir.ashx"
             httpx.get(url, params=params, headers=cookies, trust_env=False)
+
+
+def raw_write(stub, handler, class_id, **extra):
+    return call(stub, handler, class_id, **extra).json()
+
+
+def test_late_cancel_without_confirm_changes_nothing(platform):
+    cid = platform.add_class(DAY, time(17, 30), "CrossFit", state="Borrable", late=True)
+    response = call(platform, CANCEL, cid, l="1")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/json")
+    assert response.text == '{"NeedConfirm": true}'
+    assert platform.state_of(cid) == "Borrable"
+
+
+def test_late_cancel_with_confirm_cancels(platform):
+    cid = platform.add_class(DAY, time(17, 30), "CrossFit", state="Borrable", late=True)
+    body = raw_write(platform, CANCEL, cid, l="1", confirm="1")
+    assert body["Res"]["EsCorrecto"] is True and platform.state_of(cid) == "Inscribible"
+
+
+def test_need_confirm_failure(platform):
+    cid = platform.add_class(DAY, time(17, 30), "CrossFit")
+    platform.fail_next(BOOK, Failure.NEED_CONFIRM)
+    assert raw_write(platform, BOOK, cid) == {"NeedConfirm": True}
+    assert platform.state_of(cid) == "Inscribible"
+
+
+def test_need_confirm_text_failure(platform):
+    cid = platform.add_class(DAY, time(17, 30), "CrossFit")
+    platform.fail_next(BOOK, Failure.NEED_CONFIRM_TEXT)
+    assert raw_write(platform, BOOK, cid) == {"NeedConfirm": "yes"}
+    assert platform.state_of(cid) == "Inscribible"
+
+
+def test_write_params_recorded(platform):
+    cid = platform.add_class(DAY, time(17, 30), "CrossFit", state="Borrable")
+    raw_write(platform, CANCEL, cid, l="1")
+    assert platform.write_params[-1]["l"] == "1" and "confirm" not in platform.write_params[-1]
+    assert platform.write_params[-1]["connectionId"] == ""
+    assert len(platform.write_params) == platform.write_count

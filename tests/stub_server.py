@@ -52,6 +52,8 @@ class Failure(StrEnum):
     HANG_AFTER = "hang_after"
     BAD_JSON = "bad_json"
     FALSE_SUCCESS = "false_success"
+    NEED_CONFIRM = "need_confirm"
+    NEED_CONFIRM_TEXT = "need_confirm_text"
 
 
 class LoginMode(StrEnum):
@@ -78,7 +80,8 @@ def _ticks(day: date) -> int:
 
 
 class _Class:
-    def __init__(self, id: int, day: date, at: time, activity: str, capacity: int, others: int):
+    def __init__(self, id: int, day: date, at: time, activity: str, capacity: int, others: int,
+                 late: bool = False):
         self.id = id
         self.date = day
         self.time = at
@@ -88,6 +91,7 @@ class _Class:
         self.next_name = 1
         self.user = False
         self.waiting = False
+        self.late = late
         self.override: str | None = None
         self.add_others(others)
 
@@ -144,6 +148,7 @@ class StubServer:
         self._after: list[Callable[[], None]] = []
         self._hook_errors: list[Exception] = []
         self.write_count = 0
+        self.write_params: list[dict[str, str]] = []
         self.today_shift = 0
         self.requests: list[str] = []
         self.login_mode = LoginMode.OK
@@ -201,9 +206,10 @@ class StubServer:
             raise self._hook_errors[0]
 
     def add_class(self, date: date, time: time, activity: str, *, capacity: int = 10,
-                  booked: int = 0, state: str | None = None, waiting: bool = False) -> str:
+                  booked: int = 0, state: str | None = None, waiting: bool = False,
+                  late: bool = False) -> str:
         with self._lock:
-            item = _Class(self._next_id, date, time, activity, capacity, booked)
+            item = _Class(self._next_id, date, time, activity, capacity, booked, late)
             self._next_id += 1
             if state is not None:
                 item.set_state(state)
@@ -262,11 +268,12 @@ class StubServer:
 
     # Called by the request handler.
 
-    def _begin(self, name: str) -> Failure | None:
+    def _begin(self, name: str, query: dict[str, list[str]]) -> Failure | None:
         with self._lock:
             self.requests.append(name)
             if name != LOAD:
                 self.write_count += 1
+                self.write_params.append({key: values[0] for key, values in query.items()})
             queue = self._failures[name]
             return queue.popleft() if queue else None
 
@@ -280,7 +287,8 @@ class StubServer:
             except Exception as error:
                 self._hook_errors.append(error)
 
-    def _write(self, name: str, class_id: str, ticks: int | None, failure: Failure | None) -> dict | None:
+    def _write(self, name: str, class_id: str, ticks: int | None, failure: Failure | None,
+               query: dict[str, list[str]]) -> dict | None:
         with self._lock:
             try:
                 item = self._get(class_id)
@@ -288,6 +296,10 @@ class StubServer:
                 item = None
             if item is not None and ticks != _ticks(item.date):
                 item = None
+            if failure is Failure.NEED_CONFIRM:
+                return {"NeedConfirm": True}
+            if failure is Failure.NEED_CONFIRM_TEXT:
+                return {"NeedConfirm": "yes"}
             if name in WAITLIST_HANDLERS:
                 if name == JOIN and item is not None and not item.user and not item.waiting \
                         and item.override is None and item.count >= item.capacity:
@@ -305,6 +317,8 @@ class StubServer:
                 return {"EsCorrecto": False, "NeedAdminConfirm": True}
             if failure is Failure.FALSE_SUCCESS:
                 return {"EsCorrecto": True, "NeedAdminConfirm": False}
+            if allowed and name == CANCEL and item.late and query.get("confirm", [""])[0] != "1":
+                return {"NeedConfirm": True}
             if not allowed:
                 return {"EsCorrecto": False}
             item.user = name == BOOK
@@ -448,8 +462,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         with stub._lock:
             stub.user_agents.append(self.headers.get("User-Agent", ""))
-        query = parse_qs(parts.query)
-        failure = stub._begin(name)
+        query = parse_qs(parts.query, keep_blank_values=True)
+        failure = stub._begin(name, query)
         if failure is Failure.CHALLENGE:
             self._challenge()
             return
@@ -553,7 +567,7 @@ class _Handler(BaseHTTPRequestHandler):
         if failure is Failure.DROP_BEFORE:
             stub._run_hooks("after")
             return
-        reply = stub._write(name, query.get("id", [""])[0], ticks, failure)
+        reply = stub._write(name, query.get("id", [""])[0], ticks, failure, query)
         stub._run_hooks("after")
         if failure is Failure.DROP_AFTER:
             return
@@ -561,6 +575,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if failure is Failure.BAD_JSON:
             self._send(200, "{not json", JSON_TYPE)
+            return
+        if reply is not None and "NeedConfirm" in reply:
+            self._send(200, json.dumps(reply), JSON_TYPE)
             return
         body = stub._day(ticks)
         if name not in WAITLIST_HANDLERS:
