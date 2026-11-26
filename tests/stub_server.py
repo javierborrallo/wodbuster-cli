@@ -27,7 +27,10 @@ REMEMBER_PATH = "/account/remember.aspx"
 LOAD = "LoadClass"
 BOOK = "Calendario_Inscribir"
 CANCEL = "Calendario_Borrar"
-HANDLER_NAMES = (LOAD, BOOK, CANCEL)
+JOIN = "Calendario_Avisar"
+LEAVE = "Calendario_NoAvisar"
+HANDLER_NAMES = (LOAD, BOOK, CANCEL, JOIN, LEAVE)
+WAITLIST_HANDLERS = (JOIN, LEAVE)
 JSON_TYPE = "text/json; charset=utf-8"
 HTML_TYPE = "text/html; charset=utf-8"
 HANG_SECONDS = 1.0
@@ -84,6 +87,7 @@ class _Class:
         self.others: list[str] = []
         self.next_name = 1
         self.user = False
+        self.waiting = False
         self.override: str | None = None
         self.add_others(others)
 
@@ -102,9 +106,12 @@ class _Class:
             return self.override
         if self.user:
             return "Borrable"
+        if self.waiting:
+            return ""
         return "Avisable" if self.count >= self.capacity else "Inscribible"
 
     def set_state(self, state: str) -> None:
+        self.waiting = False
         if state == "Borrable":
             self.user = True
             self.override = None
@@ -194,17 +201,22 @@ class StubServer:
             raise self._hook_errors[0]
 
     def add_class(self, date: date, time: time, activity: str, *, capacity: int = 10,
-                  booked: int = 0, state: str | None = None) -> str:
+                  booked: int = 0, state: str | None = None, waiting: bool = False) -> str:
         with self._lock:
             item = _Class(self._next_id, date, time, activity, capacity, booked)
             self._next_id += 1
             if state is not None:
                 item.set_state(state)
+            item.waiting = waiting
             self._classes[item.id] = item
             return str(item.id)
 
     def _get(self, class_id: str) -> _Class:
         return self._classes[int(class_id)]
+
+    def waiting_of(self, class_id: str) -> bool:
+        with self._lock:
+            return self._get(class_id).waiting
 
     def state_of(self, class_id: str) -> str:
         with self._lock:
@@ -268,7 +280,7 @@ class StubServer:
             except Exception as error:
                 self._hook_errors.append(error)
 
-    def _write(self, name: str, class_id: str, ticks: int | None, failure: Failure | None) -> dict:
+    def _write(self, name: str, class_id: str, ticks: int | None, failure: Failure | None) -> dict | None:
         with self._lock:
             try:
                 item = self._get(class_id)
@@ -276,6 +288,13 @@ class StubServer:
                 item = None
             if item is not None and ticks != _ticks(item.date):
                 item = None
+            if name in WAITLIST_HANDLERS:
+                if name == JOIN and item is not None and not item.user and not item.waiting \
+                        and item.override is None and item.count >= item.capacity:
+                    item.waiting = True
+                if name == LEAVE and item is not None and item.waiting:
+                    item.waiting = False
+                return None
             if name == BOOK:
                 allowed = item is not None and item.state == "Inscribible" and item.count < item.capacity
             else:
@@ -312,8 +331,9 @@ class StubServer:
                 "Plazas": item.capacity,
                 "HoraComienzo": item.time.strftime("%H:%M:%S"),
                 "AtletasEntrenando": item.athletes(),
-                "AtletasEnListaDeEspera": 0,
+                "AtletasEnListaDeEspera": 1 if item.waiting else 0,
             },
+            "BorrableAviso": item.waiting,
         }
 
 
@@ -543,5 +563,6 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, "{not json", JSON_TYPE)
             return
         body = stub._day(ticks)
-        body["Res"] = reply
+        if name not in WAITLIST_HANDLERS:
+            body["Res"] = reply
         self._send(200, json.dumps(body), JSON_TYPE)

@@ -10,6 +10,8 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 class Action(StrEnum):
     BOOK = "book"
     CANCEL = "cancel"
+    JOIN = "waitlist_join"
+    LEAVE = "waitlist_leave"
 
 
 class Outcome(StrEnum):
@@ -20,6 +22,9 @@ class Outcome(StrEnum):
     FULL = "full"
     FINISHED = "finished"
     NOT_BOOKED = "not_booked"
+    ALREADY_WAITING = "already_waiting"
+    NOT_FULL = "not_full"
+    NOT_WAITING = "not_waiting"
     UNSUPPORTED_STATE = "unsupported_state"
     DATE_MISMATCH = "date_mismatch"
     NO_MATCH = "no_match"
@@ -35,6 +40,7 @@ class GymClass:
     capacity: int
     booked: int
     state: str
+    waiting: bool = False
 
     @property
     def full(self) -> bool:

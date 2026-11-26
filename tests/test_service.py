@@ -28,7 +28,7 @@ def run(platform, action, timeout=5.0, weekday="Wednesday"):
         return service.cancel(DAY, weekday, AT, "crossfit*")
 
 
-@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
 @pytest.mark.parametrize("weekday", ["Thursday", "", None, 3])
 def test_date_mismatch_sends_nothing(platform, action, weekday):
     make(platform, action)
@@ -169,7 +169,7 @@ def test_write_outcomes(platform, action, setup, outcome, final):
         assert result.gym_class is not None
 
 
-@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
 def test_last_read_of_another_day_is_unknown(platform, action):
     make(platform, action)
     platform.after_write(lambda: setattr(platform, "today_shift", 86400))
@@ -179,7 +179,7 @@ def test_last_read_of_another_day_is_unknown(platform, action):
     assert platform.requests == [LOAD, handler, LOAD]
 
 
-@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
 def test_first_read_of_another_day_sends_nothing(platform, action):
     make(platform, action)
     platform.today_shift = 86400
@@ -199,7 +199,7 @@ def test_done_carries_the_fresh_class(platform, action, word, state, booked):
     assert result.message == f"{word}: {result.gym_class.label}."
 
 
-@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
 def test_bad_json_on_write_makes_no_read(platform, action):
     make(platform, action, capacity=3, booked=1)
     handler = BOOK if action is Action.BOOK else CANCEL
@@ -232,7 +232,7 @@ def test_rejected_cancel_on_a_full_class_has_no_full_now(platform):
 
 
 @pytest.mark.parametrize("activity", [None, 5, b"CrossFit", ["CrossFit"], 1.5])
-@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
 def test_non_string_activity_is_no_match_with_no_request(platform, action, activity):
     make(platform, action)
     with WodBusterClient(platform.session) as client:
@@ -296,7 +296,7 @@ def test_challenge_on_write_is_last_request(platform):
     (Failure.EXPIRED, SessionExpired), (Failure.CHALLENGE, Blocked),
     (Failure.BAD_JSON, UnexpectedResponse), (Failure.DROP_BEFORE, Unreachable),
 ])
-@pytest.mark.parametrize("action", list(Action))
+@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
 def test_first_read_errors_propagate(platform, action, failure, error):
     make(platform, action)
     platform.fail_next(LOAD, failure)

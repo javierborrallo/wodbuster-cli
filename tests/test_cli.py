@@ -24,7 +24,7 @@ from wodbuster_cli.session import Session
 DAY = date(2026, 11, 25)
 AT = time(17, 30)
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
-CLASS_KEYS = {"date", "weekday", "time", "activity", "capacity", "booked", "full", "state"}
+CLASS_KEYS = {"date", "weekday", "time", "activity", "capacity", "booked", "full", "state", "waiting"}
 BOOKED, FREE = "Borrable", "Inscribible"
 
 
@@ -68,7 +68,7 @@ def test_list(platform):
     assert set(item) == CLASS_KEYS
     assert item == {"date": "2026-11-25", "weekday": "Wednesday", "time": "17:30",
                     "activity": "CrossFit", "capacity": 8, "booked": 3, "full": False,
-                    "state": FREE}
+                    "state": FREE, "waiting": False}
     assert "Test User" not in out
 
 

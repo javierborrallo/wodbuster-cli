@@ -15,7 +15,9 @@ from .session import Session
 
 HANDLERS_PATH = "/athlete/handlers/"
 LOAD = "LoadClass"
-HANDLER_OF = {Action.BOOK: "Calendario_Inscribir", Action.CANCEL: "Calendario_Borrar"}
+HANDLER_OF = {Action.BOOK: "Calendario_Inscribir", Action.CANCEL: "Calendario_Borrar",
+              Action.JOIN: "Calendario_Avisar", Action.LEAVE: "Calendario_NoAvisar"}
+WAITLIST = (Action.JOIN, Action.LEAVE)
 JSON_TYPES = ("text/json", "application/json")
 HTML_TYPE = "text/html"
 EXPIRED_MARKER = b"401.2"
@@ -121,11 +123,17 @@ class WodBusterClient:
             classes += self._hour(day, hour, seen)
         return tuple(classes)
 
-    def send(self, action: Action, gym_class: GymClass) -> WriteReply:
-        """Send one book or cancel request and read the reply."""
+    def send(self, action: Action, gym_class: GymClass) -> WriteReply | None:
+        """Send one write request and read the reply. Return None for a waiting list reply."""
         params = self._params(gym_class.date)
         params = {"id": gym_class.id, **params, "connectionId": ""}
         body = self._get(HANDLER_OF[action], params)
+        if action in WAITLIST:
+            if not isinstance(body, dict) or not isinstance(body.get("Data"), list):
+                raise _reject()
+            if not _is_day(body.get("ToDay"), params["ticks"]):
+                raise _reject("response is not for the requested day")
+            return None
         reply = body.get("Res") if isinstance(body, dict) else None
         if not isinstance(reply, dict):
             raise _reject()
@@ -195,7 +203,8 @@ class WodBusterClient:
     def _value(day: date, at: time, item: Any, seen: set[str]) -> GymClass:
         valor = item.get("Valor") if isinstance(item, dict) else None
         state = item.get("TipoEstado") if isinstance(item, dict) else None
-        if not isinstance(valor, dict) or not isinstance(state, str):
+        waiting = item.get("BorrableAviso", False) if isinstance(item, dict) else None
+        if not isinstance(valor, dict) or not isinstance(state, str) or not isinstance(waiting, bool):
             raise _reject()
         raw_id = valor.get("Id")
         name = valor.get("Nombre")
@@ -210,4 +219,4 @@ class WodBusterClient:
         if class_id in seen:
             raise _reject()
         seen.add(class_id)
-        return GymClass(class_id, day, at, name, capacity, len(athletes), state)
+        return GymClass(class_id, day, at, name, capacity, len(athletes), state, waiting and state == "")

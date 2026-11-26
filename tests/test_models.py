@@ -46,13 +46,14 @@ def test_outcome_values():
     assert Outcome.ALREADY_BOOKED.value == "already_booked"
     assert {o.value for o in Outcome} == {
         "done", "rejected", "unknown", "already_booked", "full", "finished",
-        "not_booked", "unsupported_state", "date_mismatch",
+        "not_booked", "already_waiting", "not_full", "not_waiting", "unsupported_state", "date_mismatch",
         "no_match", "ambiguous",
     }
 
 
 def test_action_values():
     assert Action.BOOK == "book" and Action.CANCEL == "cancel"
+    assert Action.JOIN == "waitlist_join" and Action.LEAVE == "waitlist_leave"
 
 
 def test_result_defaults():

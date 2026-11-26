@@ -13,6 +13,8 @@ WAITING = "Avisable"
 FINISHED = "Finalizada"
 EXPECTED = {Action.BOOK: {BOOKED}, Action.CANCEL: {BOOKABLE, WAITING}}
 NOT_APPLIED = {Action.BOOK: {BOOKABLE, WAITING}, Action.CANCEL: {BOOKED}}
+DONE_TEXT = {Action.BOOK: "Booked", Action.CANCEL: "Cancelled",
+             Action.JOIN: "Joined the waiting list", Action.LEAVE: "Left the waiting list"}
 CHECK = "Check the platform before trying again."
 
 
@@ -33,6 +35,12 @@ class BookingService:
 
     def cancel(self, day: date, weekday: str, at: time, activity: str) -> Result:
         return self._run(Action.CANCEL, day, weekday, at, activity)
+
+    def join(self, day: date, weekday: str, at: time, activity: str) -> Result:
+        return self._run(Action.JOIN, day, weekday, at, activity)
+
+    def leave(self, day: date, weekday: str, at: time, activity: str) -> Result:
+        return self._run(Action.LEAVE, day, weekday, at, activity)
 
     def _run(self, action: Action, day: date, weekday: str, at: time, activity: str) -> Result:
         requested = f"{activity}, {weekday} {day.isoformat()} {at.hour:02d}:{at.minute:02d}"
@@ -61,6 +69,24 @@ class BookingService:
         state = c.state
         if state == FINISHED:
             return result(Outcome.FINISHED, "The class is finished")
+        if action is Action.JOIN:
+            if c.waiting:
+                return result(Outcome.ALREADY_WAITING, "You are already on the waiting list")
+            if state == BOOKED:
+                return result(Outcome.ALREADY_BOOKED, "You are already booked")
+            if state == BOOKABLE:
+                return result(Outcome.NOT_FULL, "The class has free spots: book it")
+            return None if state == WAITING else result(Outcome.UNSUPPORTED_STATE, "The class state is not supported")
+        if action is Action.LEAVE:
+            if c.waiting:
+                return None
+            if state in (BOOKABLE, WAITING, BOOKED):
+                return result(Outcome.NOT_WAITING, "You are not on the waiting list")
+            return result(Outcome.UNSUPPORTED_STATE, "The class state is not supported")
+        if c.waiting:
+            if action is Action.BOOK:
+                return result(Outcome.FULL, "The class is full and you are on its waiting list")
+            return result(Outcome.NOT_BOOKED, "You are not booked, you are on the waiting list; use waitlist leave")
         if action is Action.BOOK:
             if state == BOOKED:
                 return result(Outcome.ALREADY_BOOKED, "You are already booked")
@@ -91,7 +117,9 @@ class BookingService:
         if outcome is Outcome.UNKNOWN:
             return self._unknown(action, after)
         if outcome is Outcome.DONE:
-            text = "Booked" if action is Action.BOOK else "Cancelled"
+            text = DONE_TEXT[action]
+            if action is Action.JOIN and after.state == BOOKED:
+                text = "The platform gave you the spot, you are booked"
         else:
             full_now = action is Action.BOOK and after.full
             text = "The platform rejected the request" + (" and the class is full now" if full_now else "")
@@ -104,7 +132,12 @@ class BookingService:
     def _judge(action: Action, before: GymClass, after: GymClass, reply: WriteReply | None) -> Outcome:
         if not _same_class(before, after):
             return Outcome.UNKNOWN
-        expected = after.state in EXPECTED[action]
+        if action is Action.JOIN:
+            expected = after.waiting or after.state == BOOKED
+        elif action is Action.LEAVE:
+            expected = not after.waiting and after.state in (BOOKABLE, WAITING)
+        else:
+            expected = not after.waiting and after.state in EXPECTED[action]
         if reply is None or (reply.correct and not reply.needs_approval):
             return Outcome.DONE if expected else Outcome.UNKNOWN
         if not reply.correct and not reply.needs_approval and after.state in NOT_APPLIED[action]:

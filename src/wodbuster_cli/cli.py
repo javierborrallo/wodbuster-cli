@@ -49,7 +49,8 @@ EXIT_OF_ERROR: dict[type[BookingError], int] = {
 }
 
 DESCRIPTION = """\
-Unofficial command line tool to list, book and cancel classes on WodBuster.
+Unofficial command line tool to list, book and cancel classes on WodBuster,
+and to join and leave their waiting lists.
 Every command prints one JSON object on stdout. Errors are JSON on stderr.
 """
 
@@ -57,12 +58,19 @@ EPILOG = """\
 Class states:
   Inscribible  open: you can book it
   Borrable     you are booked: you can cancel it
-  Avisable     full: a booking puts nobody on the waiting list
+  Avisable     full: book puts nobody on the waiting list; use waitlist join
   Finalizada   finished
+  (empty)      you are on the waiting list
+Field "waiting" is true when you are on the waiting list of the class.
 
-Results of book and cancel (field "outcome"):
+Waiting list:
+  wodbuster waitlist join DATE WEEKDAY TIME ACTIVITY    only for a full class
+  wodbuster waitlist leave DATE WEEKDAY TIME ACTIVITY
+
+Results of book, cancel and waitlist (field "outcome"):
   done, rejected, unknown, already_booked, full, finished, not_booked,
-  unsupported_state, date_mismatch, no_match, ambiguous.
+  already_waiting, not_full, not_waiting, unsupported_state,
+  date_mismatch, no_match, ambiguous.
   Every result goes to stdout, whatever the exit code.
 
 Exit codes:
@@ -151,6 +159,10 @@ def build_parser(out: TextIO | None) -> argparse.ArgumentParser:
     _class_arguments(book)
     cancel = commands.add_parser("cancel", out=out, help="cancel a booking")
     _class_arguments(cancel)
+    waitlist = commands.add_parser("waitlist", out=out, help="join or leave the waiting list of a class")
+    waitlist_commands = waitlist.add_subparsers(dest="waitlist_command", metavar="WAITLIST_COMMAND", required=True)
+    _class_arguments(waitlist_commands.add_parser("join", out=out, help="join the waiting list of a full class"))
+    _class_arguments(waitlist_commands.add_parser("leave", out=out, help="leave the waiting list of a class"))
     auth = commands.add_parser("auth", out=out, help="login and session")
     auth_commands = auth.add_subparsers(dest="auth_command", metavar="AUTH_COMMAND", required=True)
     login = auth_commands.add_parser("login", out=out, help="log in on the terminal or local page and save the session")
@@ -189,6 +201,7 @@ def _class_json(c: GymClass) -> dict[str, Any]:
         "booked": c.booked,
         "full": c.full,
         "state": c.state,
+        "waiting": c.waiting,
     }
 
 
@@ -331,10 +344,11 @@ class _Run:
                 })
                 return EXIT_OK
             self.write_started = True
-            if args.command == "book":
-                result = service.book(args.date, args.weekday, args.time, args.activity)
+            if args.command == "waitlist":
+                write = service.join if args.waitlist_command == "join" else service.leave
             else:
-                result = service.cancel(args.date, args.weekday, args.time, args.activity)
+                write = service.book if args.command == "book" else service.cancel
+            result = write(args.date, args.weekday, args.time, args.activity)
             emit(self.out, _result_json(result))
             return _exit_of_result(result)
 
