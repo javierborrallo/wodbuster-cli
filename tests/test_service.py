@@ -371,3 +371,5 @@ def test_second_send_failure(platform, failure, outcome):
     assert platform.write_count == 2
     if failure in (Failure.BAD_JSON, Failure.CHALLENGE):
         assert platform.requests[-1] == CANCEL
+    else:
+        assert platform.requests[-1] == LOAD

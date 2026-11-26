@@ -144,7 +144,7 @@ class BookingService:
     def _judge(action: Action, before: GymClass, after: GymClass, reply: WriteReply | None) -> Outcome:
         if not _same_class(before, after):
             return Outcome.UNKNOWN
-        if reply is not None and reply.needs_confirm:
+        if action is Action.CANCEL and reply is not None and reply.needs_confirm:
             late = not after.waiting and after.state == BOOKED
             return Outcome.LATE_CANCEL if late else Outcome.UNKNOWN
         if action is Action.JOIN:

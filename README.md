@@ -75,7 +75,7 @@ wodbuster cancel 2026-12-02 Wednesday 18:00 crossfit
 `book` and `cancel` ignore accents and case in class names and treat symbols as spaces, so `crossfit` finds
 `CrossFit+` and `hyrox` finds `Hyrox-`. Cancelling a full class can lose your spot;
 the result says so.
-If cancelling is late at your box, cancel answers late_cancel and changes nothing; cancel --late cancels and uses the credit.
+If cancelling is late at your box, `cancel` answers `late_cancel` and changes nothing; `cancel --late` cancels and uses the credit.
 
 ## Waiting list
 
@@ -102,7 +102,7 @@ Results go to stdout (including non-zero `book` and `cancel` outcomes) and error
 | 4 | blocked, unreachable, or unexpected response |
 | 5 | unknown: check WodBuster and don't retry |
 
-`book` and `cancel` send the change once. After a normal reply or a lost connection they read the day again to
+`book` and `cancel` send the change once; `cancel --late` sends it a second time, with confirmation, after a late reply. After a normal reply or a lost connection they read the day again to
 verify it. Exit 5 means the CLI couldn't confirm what happened, so the change may have gone through. If
 Cloudflare returns a challenge, the CLI stops with exit 4, or 5 if it was already sending or confirming the
 change.
@@ -111,6 +111,8 @@ change.
 
 - On 25 and 26 November 2026, login, `list`, `book`, `cancel` and the waiting list worked live on Linux at one gym,
   and WodBuster returned the requested day around midnight. macOS and a VPS haven't been tested.
+- WodBuster's reply to a late cancel was measured on 26 November 2026 with a separate script. `cancel` in this version,
+  with or without `--late`, hasn't run live yet.
 - WodBuster's cookie policy says a session lasts up to 45 days. I haven't measured it.
 - The CLI needs the system time zone database.
 
