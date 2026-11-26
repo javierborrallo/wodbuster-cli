@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
+from typing import Any
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -30,8 +31,12 @@ CANCEL = "Calendario_Borrar"
 JOIN = "Calendario_Avisar"
 LEAVE = "Calendario_NoAvisar"
 HANDLER_NAMES = (LOAD, BOOK, CANCEL, JOIN, LEAVE)
+SERVICES = "Master_MisServicios"
+SERVICES_PATH = "/api/ui/Master_MisServicios"
+WRITE_NAMES = (BOOK, CANCEL, JOIN, LEAVE)
 WAITLIST_HANDLERS = (JOIN, LEAVE)
 JSON_TYPE = "text/json; charset=utf-8"
+SERVICES_TYPE = "application/json; charset=utf-8"
 HTML_TYPE = "text/html; charset=utf-8"
 HANG_SECONDS = 1.0
 USER_NAME = "Test User"
@@ -143,7 +148,13 @@ class StubServer:
 
     def _clear(self) -> None:
         self._classes: dict[int, _Class] = {}
-        self._failures: dict[str, deque[Failure]] = {name: deque() for name in HANDLER_NAMES}
+        self._failures: dict[str, deque[Failure]] = {name: deque() for name in (*HANDLER_NAMES, SERVICES)}
+        self._listed: set[int] = set()
+        self._ghosts: list[tuple[int, date, time]] = []
+        self.window: tuple[date, date] = (date(2026, 10, 26), date(2026, 12, 6))
+        self.bonos: Any = 2.0
+        self.bonos_end: date = date(2026, 11, 28)
+        self.services_params: list[dict[str, str]] = []
         self._before: list[Callable[[], None]] = []
         self._after: list[Callable[[], None]] = []
         self._hook_errors: list[Exception] = []
@@ -217,6 +228,19 @@ class StubServer:
             self._classes[item.id] = item
             return str(item.id)
 
+    def listed(self, class_id: str) -> None:
+        """Mark a class as a past booking: it appears in Reservas whatever its state."""
+        with self._lock:
+            self._listed.add(self._get(class_id).id)
+
+    def add_ghost_booking(self, day: date, at: time) -> str:
+        """Add a Reservas item whose id no class has."""
+        with self._lock:
+            ghost_id = self._next_id
+            self._next_id += 1
+            self._ghosts.append((ghost_id, day, at))
+            return str(ghost_id)
+
     def _get(self, class_id: str) -> _Class:
         return self._classes[int(class_id)]
 
@@ -229,7 +253,7 @@ class StubServer:
             return self._get(class_id).state
 
     def fail_next(self, handler: str, failure: Failure) -> None:
-        if handler not in HANDLER_NAMES:
+        if handler not in self._failures:
             raise ValueError(f"unknown handler: {handler}")
         with self._lock:
             self._failures[handler].append(Failure(failure))
@@ -271,11 +295,49 @@ class StubServer:
     def _begin(self, name: str, query: dict[str, list[str]]) -> Failure | None:
         with self._lock:
             self.requests.append(name)
-            if name != LOAD:
+            if name in WRITE_NAMES:
                 self.write_count += 1
                 self.write_params.append({key: values[0] for key, values in query.items()})
             queue = self._failures[name]
             return queue.popleft() if queue else None
+
+    def _begin_services(self, query: dict[str, list[str]]) -> Failure | None:
+        with self._lock:
+            self.requests.append(SERVICES)
+            self.services_params.append({key: values[0] for key, values in query.items()})
+            queue = self._failures[SERVICES]
+            return queue.popleft() if queue else None
+
+    def _services(self) -> dict:
+        """Build the Master_MisServicios reply from the classes."""
+        with self._lock:
+            booked: dict[date, list[dict]] = {}
+            waiting: dict[date, list[dict]] = {}
+            for item in self._classes.values():
+                if item.user or item.id in self._listed:
+                    booked.setdefault(item.date, []).append(self._booking(item.id, item.time))
+                if item.waiting:
+                    waiting.setdefault(item.date, []).append({
+                        "Hora": item.time.strftime("%H:%M:%S"), "Id": item.id, "IdTipoEntrenamiento": 1})
+            for ghost_id, day, at in self._ghosts:
+                booked.setdefault(day, []).append(self._booking(ghost_id, at))
+            return {
+                "Desde": _ticks(self.window[0]),
+                "Hasta": _ticks(self.window[1]),
+                "Bonos": self.bonos,
+                "BonosFechaFin": _ticks(self.bonos_end),
+                "DiasCortesia": 0,
+                "Domiciliado": False,
+                "Pivot": None,
+                "Feedback": "stub-feedback",
+                "Reservas": [{"Fecha": _ticks(day), "Clases": booked[day]} for day in booked],
+                "Espera": [{"Fecha": _ticks(day), "Clases": waiting[day]} for day in waiting],
+            }
+
+    @staticmethod
+    def _booking(class_id: int, at: time) -> dict:
+        return {"Id": class_id, "IdTipoEntrenamiento": 1, "TipoReserva": 1, "Perdida": False,
+                "Borrada": False, "Hora": at.strftime("%H:%M:%S"), "Puntuacion": None}
 
     def _run_hooks(self, which: str) -> None:
         with self._lock:
@@ -455,6 +517,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._record_login_request("GET", parts.path)
             self._get_reservas()
             return
+        if parts.path == SERVICES_PATH:
+            self._get_services(parts)
+            return
         name = parts.path.removeprefix(HANDLERS_PATH).removesuffix(".ashx")
         listed = parts.path.startswith(HANDLERS_PATH) and parts.path.endswith(".ashx")
         if not listed or name not in HANDLER_NAMES or self.headers.get(AJAX_HEADER) != AJAX_VALUE:
@@ -478,6 +543,35 @@ class _Handler(BaseHTTPRequestHandler):
             self._read(failure, ticks)
         else:
             self._write(name, failure, query, ticks)
+
+    def _get_services(self, parts) -> None:
+        stub = self.server.stub
+        if self.headers.get(AJAX_HEADER) != AJAX_VALUE:
+            self._send(404, "", "text/plain")
+            return
+        with stub._lock:
+            stub.user_agents.append(self.headers.get("User-Agent", ""))
+        query = parse_qs(parts.query, keep_blank_values=True)
+        failure = stub._begin_services(query)
+        if failure is Failure.CHALLENGE:
+            self._challenge()
+            return
+        authorised = self._has_cookie() and query.get("id", [""])[0] == stub.session.idu
+        if failure is Failure.EXPIRED or not authorised:
+            self._expired()
+            return
+        self._read_services(failure)
+
+    def _read_services(self, failure: Failure | None) -> None:
+        stub = self.server.stub
+        if failure in (Failure.DROP_BEFORE, Failure.DROP_AFTER):
+            return
+        if failure is Failure.HANG_AFTER and stub._stop.wait(HANG_SECONDS):
+            return
+        if failure is Failure.BAD_JSON:
+            self._send(200, "{not json", SERVICES_TYPE)
+            return
+        self._send(200, json.dumps(stub._services()), SERVICES_TYPE)
 
     def _get_login(self) -> None:
         stub = self.server.stub

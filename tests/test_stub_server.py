@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, time
 import httpx
 import pytest
 
-from stub_server import BOOK, CANCEL, StubServer, Failure
+from stub_server import BOOK, CANCEL, SERVICES, SERVICES_PATH, StubServer, Failure
 
 DAY = date(2026, 11, 25)
 BASE = "/athlete/handlers/"
@@ -479,3 +479,58 @@ def test_write_params_recorded(platform):
     assert platform.write_params[-1]["l"] == "1" and "confirm" not in platform.write_params[-1]
     assert platform.write_params[-1]["connectionId"] == ""
     assert len(platform.write_params) == platform.write_count
+
+
+def services(stub, id=None, cookie=None, headers=AJAX):
+    params = {"id": id or stub.session.idu}
+    cookies = {".WBAuth": cookie or stub.session.auth}
+    with httpx.Client(trust_env=False, cookies=cookies, timeout=5.0, headers=headers) as client:
+        return client.get(stub.session.base_url + SERVICES_PATH, params=params)
+
+
+def test_services_lists_booked_waiting_listed_and_ghost(platform):
+    booked = platform.add_class(DAY, time(13, 30), "Alpha", state="Borrable")
+    waiting = platform.add_class(date(2026, 11, 27), time(17, 30), "Beta", capacity=1, booked=1, waiting=True)
+    past = platform.add_class(date(2026, 11, 24), time(9, 0), "Gamma", state="NoPuntuable")
+    platform.listed(past)
+    platform.listed(booked)
+    ghost = platform.add_ghost_booking(date(2026, 11, 23), time(21, 30))
+    r = services(platform)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/json; charset=utf-8"
+    body = r.json()
+    ids = [c["Id"] for day in body["Reservas"] for c in day["Clases"]]
+    assert sorted(ids) == sorted(int(i) for i in (booked, past, ghost))
+    assert len(ids) == 3
+    assert [c["Id"] for day in body["Espera"] for c in day["Clases"]] == [int(waiting)]
+    assert body["Desde"] == int(datetime(2026, 10, 26, tzinfo=UTC).timestamp())
+    assert body["Hasta"] == int(datetime(2026, 12, 6, tzinfo=UTC).timestamp())
+    assert body["BonosFechaFin"] == int(datetime(2026, 11, 28, tzinfo=UTC).timestamp())
+    assert body["Bonos"] == 2.0
+    first = body["Reservas"][0]["Clases"][0]
+    assert set(first) == {"Id", "IdTipoEntrenamiento", "TipoReserva", "Perdida", "Borrada", "Hora", "Puntuacion"}
+    assert first["Hora"] == "13:30:00"
+
+
+def test_services_needs_cookie_and_idu(platform):
+    for response in (services(platform, id="f" * 32), services(platform, cookie="b" * 40)):
+        assert response.status_code == 200
+        assert "401.2" in response.text
+
+
+def test_services_needs_ajax_header(platform):
+    assert services(platform, headers={}).status_code == 404
+
+
+def test_services_is_not_a_write(platform):
+    services(platform)
+    assert platform.write_count == 0
+    assert platform.requests == [SERVICES]
+    assert platform.services_params == [{"id": platform.session.idu}]
+
+
+def test_services_failure_challenge(platform):
+    platform.fail_next(SERVICES, Failure.CHALLENGE)
+    r = services(platform)
+    assert r.status_code == 403
+    assert r.headers["cf-mitigated"] == "challenge"
