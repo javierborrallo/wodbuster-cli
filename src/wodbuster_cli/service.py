@@ -5,7 +5,7 @@ from datetime import date, time
 from .client import WodBusterClient, WriteReply
 from .errors import Unreachable
 from .matching import find
-from .models import WEEKDAYS, Action, GymClass, Outcome, Result
+from .models import WEEKDAYS, Action, GymClass, ListedBooking, Outcome, Result, Services
 
 BOOKABLE = "Inscribible"
 BOOKED = "Borrable"
@@ -29,6 +29,24 @@ class BookingService:
 
     def list_classes(self, day: date) -> tuple[GymClass, ...]:
         return self._client.load_day(day)
+
+    def bookings(self) -> tuple[Services, tuple[ListedBooking, ...]]:
+        """Read the bookings and waits of the window and join each one to its class."""
+        services = self._client.read_services()
+        days = {day: self._client.load_day(day) for day in sorted({b.date for b in services.bookings})}
+        listed: list[ListedBooking] = []
+        for booking in services.bookings:
+            found = next((c for c in days[booking.date] if c.id == booking.id), None)
+            if found is None:
+                listed.append(ListedBooking(booking.date, booking.time, None, None, booking.waiting))
+            else:
+                listed.append(ListedBooking(booking.date, found.time, found.activity, found.state,
+                                            booking.waiting))
+        listed.sort(key=lambda item: (item.date, item.time))
+        return services, tuple(listed)
+
+    def credits(self) -> Services:
+        return self._client.read_services()
 
     def book(self, day: date, weekday: str, at: time, activity: str) -> Result:
         return self._run(Action.BOOK, day, weekday, at, activity)

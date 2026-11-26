@@ -2,11 +2,12 @@ from datetime import date, time
 
 import pytest
 
-from stub_server import SERVICES, Failure
+from stub_server import LOAD, SERVICES, Failure
 from test_client import assert_clean
 from wodbuster_cli.client import WodBusterClient
 from wodbuster_cli.errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
 from wodbuster_cli.models import Booking
+from wodbuster_cli.service import BookingService
 
 DAY = date(2026, 11, 26)
 NEXT = date(2026, 11, 27)
@@ -184,3 +185,111 @@ def test_ignored_fields(platform, monkeypatch):
     assert after.bookings[0].id == class_id
     for marker in (*MARKERS, "marker-unknown"):
         assert marker not in repr(after)
+
+
+# Service: bookings and credits.
+
+PAST = date(2026, 11, 24)
+
+
+def bookings_of(platform):
+    with WodBusterClient(platform.session, timeout=5.0) as client:
+        return BookingService(client).bookings()
+
+
+def expire_after_first_day(platform, monkeypatch):
+    original = WodBusterClient.load_day
+
+    def load_day(self, day):
+        result = original(self, day)
+        platform.fail_next(LOAD, Failure.EXPIRED)
+        return result
+
+    monkeypatch.setattr(WodBusterClient, "load_day", load_day)
+
+
+def test_bookings_joins_loadclass(platform):
+    past = platform.add_class(PAST, time(9, 0), "CrossFit", state="NoPuntuable")
+    platform.listed(past)
+    platform.add_class(DAY, time(13, 30), "Open Box", state="Borrable")
+    platform.add_class(NEXT, time(17, 30), "CrossFit", capacity=1, booked=1, waiting=True)
+    services, listed = bookings_of(platform)
+    assert services.credits == 2
+    assert [item.state for item in listed] == ["NoPuntuable", "Borrable", ""]
+    assert [item.activity for item in listed] == ["CrossFit", "Open Box", "CrossFit"]
+    assert [item.waiting for item in listed] == [False, False, True]
+    assert platform.requests == [SERVICES, LOAD, LOAD, LOAD]
+
+
+def test_one_loadclass_per_day(platform):
+    platform.add_class(DAY, time(9, 0), "Alpha", state="Borrable")
+    platform.add_class(DAY, time(13, 30), "Beta", state="Borrable")
+    _, listed = bookings_of(platform)
+    assert len(listed) == 2
+    assert platform.requests.count(LOAD) == 1
+
+
+def test_ghost_booking(platform):
+    platform.add_ghost_booking(date(2026, 11, 25), time(21, 30))
+    _, listed = bookings_of(platform)
+    assert len(listed) == 1
+    item = listed[0]
+    assert (item.date, item.time) == (date(2026, 11, 25), time(21, 30))
+    assert item.activity is None and item.state is None and item.waiting is False
+
+
+def test_time_mismatch_uses_loadclass(platform, monkeypatch):
+    platform.add_class(DAY, time(13, 30), "Open Box", state="Borrable")
+    platform.add_ghost_booking(DAY, time(10, 0))
+
+    def change(body):
+        for item in body["Reservas"][0]["Clases"]:
+            if item["Hora"] == "13:30:00":
+                item["Hora"] = "08:00:00"
+
+    patch_services(platform, monkeypatch, change)
+    _, listed = bookings_of(platform)
+    assert [item.time for item in listed] == [time(10, 0), time(13, 30)]
+    assert listed[1].activity == "Open Box"
+
+
+def test_repeated_id_listed_twice(platform):
+    class_id = platform.add_class(DAY, time(13, 30), "Open Box", capacity=1, booked=1, waiting=True)
+    platform.listed(class_id)
+    _, listed = bookings_of(platform)
+    assert [item.waiting for item in listed] == [False, True]
+    assert [item.activity for item in listed] == ["Open Box", "Open Box"]
+    assert platform.requests.count(LOAD) == 1
+
+
+def test_sort_order(platform):
+    platform.add_class(NEXT, time(9, 0), "Late wait", capacity=1, booked=1, waiting=True)
+    platform.add_class(NEXT, time(9, 0), "Late booking", state="Borrable")
+    platform.add_class(DAY, time(18, 0), "Evening", state="Borrable")
+    platform.add_class(DAY, time(7, 0), "Early wait", capacity=1, booked=1, waiting=True)
+    platform.add_class(PAST, time(12, 0), "Past", state="Borrable")
+    _, listed = bookings_of(platform)
+    assert [(item.activity, item.waiting) for item in listed] == [
+        ("Past", False), ("Early wait", True), ("Evening", False),
+        ("Late booking", False), ("Late wait", True)]
+
+
+def test_empty_window(platform):
+    _, listed = bookings_of(platform)
+    assert listed == ()
+    assert platform.requests == [SERVICES]
+
+
+def test_expired_on_second_day(platform, monkeypatch):
+    platform.add_class(DAY, time(9, 0), "Alpha", state="Borrable")
+    platform.add_class(NEXT, time(9, 0), "Beta", state="Borrable")
+    expire_after_first_day(platform, monkeypatch)
+    with pytest.raises(SessionExpired):
+        bookings_of(platform)
+
+
+def test_credits_sends_one_request(platform):
+    platform.add_class(DAY, time(9, 0), "Alpha", state="Borrable")
+    with WodBusterClient(platform.session, timeout=5.0) as client:
+        assert BookingService(client).credits().credits == 2
+    assert platform.requests == [SERVICES]
