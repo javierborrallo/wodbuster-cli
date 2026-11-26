@@ -89,6 +89,29 @@ wodbuster waitlist leave 2026-12-02 Wednesday 18:00 crossfit
 `join` works only on a full class; on one with free spots it answers `not_full` and sends nothing.
 In `list`, `"waiting": true` marks the classes whose waiting list you are on.
 
+## Bookings and credits
+
+```bash
+wodbuster bookings
+wodbuster credits
+```
+
+`bookings` lists your bookings and waiting list places in the window WodBuster reports, past and future. It sends one extra
+request per day in the list to read each class name and state:
+
+```json
+{"today": "2026-12-01", "from": "2026-11-01", "to": "2026-12-12", "bookings": [
+  {"date": "2026-12-02", "weekday": "Wednesday", "time": "18:00", "activity": "CrossFit", "state": "Borrable", "waiting": false}]}
+```
+
+`activity` and `state` are `null` when WodBuster no longer returns the class for that day.
+
+`credits` prints the credits you have left and the day they expire:
+
+```json
+{"today": "2026-12-01", "credits": 3, "expires": "2026-12-20"}
+```
+
 ## Output and errors
 
 Results go to stdout (including non-zero `book` and `cancel` outcomes) and errors to stderr, both as JSON.

@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -20,7 +20,7 @@ from .errors import (
     UnexpectedResponse, UsageError, Unreachable,
 )
 from .login import PLATFORM, Endpoints
-from .models import WEEKDAYS, Action, GymClass, Outcome, Result
+from .models import WEEKDAYS, Action, GymClass, ListedBooking, Outcome, Result
 from .service import BookingService
 
 ENV_TZ = "WODBUSTER_TZ"
@@ -50,7 +50,7 @@ EXIT_OF_ERROR: dict[type[BookingError], int] = {
 
 DESCRIPTION = """\
 Unofficial command line tool to list, book and cancel classes on WodBuster,
-and to join and leave their waiting lists.
+to join and leave their waiting lists, and to show your bookings and credits.
 Every command prints one JSON object on stdout. Errors are JSON on stderr.
 """
 
@@ -60,12 +60,17 @@ Class states:
   Borrable     you are booked: you can cancel it
   Avisable     full: book puts nobody on the waiting list; use waitlist join
   Finalizada   finished
+  NoPuntuable  past class
   (empty)      you are on the waiting list
 Field "waiting" is true when you are on the waiting list of the class.
 
 Waiting list:
   wodbuster waitlist join DATE WEEKDAY TIME ACTIVITY    only for a full class
   wodbuster waitlist leave DATE WEEKDAY TIME ACTIVITY
+
+Bookings and credits:
+  wodbuster bookings    bookings and waits from "from" to "to", past and future
+  wodbuster credits     remaining credits and the day they expire
 
 Results of book, cancel and waitlist (field "outcome"):
   done, rejected, unknown, already_booked, full, finished, not_booked,
@@ -156,6 +161,8 @@ def build_parser(out: TextIO | None) -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     listing = commands.add_parser("list", out=out, help="list the classes of a day")
     listing.add_argument("date", metavar="DATE", type=_date, help="day as YYYY-MM-DD")
+    commands.add_parser("bookings", out=out, help="list your bookings and waits in the platform window")
+    commands.add_parser("credits", out=out, help="show your remaining credits")
     book = commands.add_parser("book", out=out, help="book a class")
     _class_arguments(book)
     cancel = commands.add_parser("cancel", out=out, help="cancel a booking")
@@ -205,6 +212,17 @@ def _class_json(c: GymClass) -> dict[str, Any]:
         "full": c.full,
         "state": c.state,
         "waiting": c.waiting,
+    }
+
+
+def _booking_json(b: ListedBooking) -> dict[str, Any]:
+    return {
+        "date": b.date.isoformat(),
+        "weekday": WEEKDAYS[b.date.weekday()],
+        "time": f"{b.time.hour:02d}:{b.time.minute:02d}",
+        "activity": b.activity,
+        "state": b.state,
+        "waiting": b.waiting,
     }
 
 
@@ -344,6 +362,23 @@ class _Run:
                     "today": moment.astimezone(zone).date().isoformat(),
                     "date": args.date.isoformat(),
                     "classes": [_class_json(c) for c in classes],
+                })
+                return EXIT_OK
+            if args.command == "bookings":
+                services, listed = service.bookings()
+                emit(self.out, {
+                    "today": moment.astimezone(zone).date().isoformat(),
+                    "from": services.start.isoformat(),
+                    "to": (services.end - timedelta(days=1)).isoformat(),
+                    "bookings": [_booking_json(b) for b in listed],
+                })
+                return EXIT_OK
+            if args.command == "credits":
+                services = service.credits()
+                emit(self.out, {
+                    "today": moment.astimezone(zone).date().isoformat(),
+                    "credits": services.credits,
+                    "expires": services.credits_end.isoformat(),
                 })
                 return EXIT_OK
             self.write_started = True

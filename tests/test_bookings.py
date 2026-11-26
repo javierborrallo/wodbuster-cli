@@ -3,6 +3,7 @@ from datetime import date, time
 import pytest
 
 from stub_server import LOAD, SERVICES, Failure
+from test_cli import NOW, env_of, error_of, one_json, run
 from test_client import assert_clean
 from wodbuster_cli.client import WodBusterClient
 from wodbuster_cli.errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
@@ -293,3 +294,174 @@ def test_credits_sends_one_request(platform):
     with WodBusterClient(platform.session, timeout=5.0) as client:
         assert BookingService(client).credits().credits == 2
     assert platform.requests == [SERVICES]
+
+
+# CLI: bookings and credits.
+
+ITEM_KEYS = ["date", "weekday", "time", "activity", "state", "waiting"]
+COMMANDS = [["bookings"], ["credits"]]
+
+
+def assert_quiet(err, platform):
+    session = platform.session
+    for secret in (session.auth, session.idu, session.base_url, "127.0.0.1", "WBAuth"):
+        assert secret not in err
+
+
+def test_cli_bookings(platform):
+    platform.add_class(DAY, time(13, 30), "Open Box", state="Borrable")
+    platform.add_class(NEXT, time(17, 30), "CrossFit", capacity=1, booked=1, waiting=True)
+    code, out, err = run(["bookings"], env_of(platform))
+    assert code == 0 and err == ""
+    body = one_json(out)
+    assert list(body) == ["today", "from", "to", "bookings"]
+    assert body == {
+        "today": "2026-11-25", "from": "2026-10-26", "to": "2026-12-05",
+        "bookings": [
+            {"date": "2026-11-26", "weekday": "Thursday", "time": "13:30", "activity": "Open Box",
+             "state": "Borrable", "waiting": False},
+            {"date": "2026-11-27", "weekday": "Friday", "time": "17:30", "activity": "CrossFit",
+             "state": "", "waiting": True},
+        ],
+    }
+    assert all(list(item) == ITEM_KEYS for item in body["bookings"])
+
+
+def test_cli_bookings_null_activity(platform):
+    platform.add_ghost_booking(date(2026, 11, 25), time(21, 30))
+    code, out, _ = run(["bookings"], env_of(platform))
+    assert code == 0
+    item = one_json(out)["bookings"][0]
+    assert item["activity"] is None and item["state"] is None
+    assert item["time"] == "21:30"
+
+
+def test_cli_credits(platform):
+    code, out, err = run(["credits"], env_of(platform))
+    assert code == 0 and err == ""
+    body = one_json(out)
+    assert body == {"today": "2026-11-25", "credits": 2, "expires": "2026-11-28"}
+    assert list(body) == ["today", "credits", "expires"]
+    assert platform.requests == [SERVICES]
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("failure, bonos, status, code", [
+    (Failure.EXPIRED, None, 3, "session_expired"),
+    (Failure.CHALLENGE, None, 4, "blocked"),
+    (None, 1.5, 4, "unexpected_response"),
+])
+def test_cli_errors(platform, command, failure, bonos, status, code):
+    if failure is not None:
+        platform.fail_next(SERVICES, failure)
+    if bonos is not None:
+        platform.bonos = bonos
+    exit_code, out, err = run(command, env_of(platform))
+    assert exit_code == status and out == ""
+    assert error_of(err)["code"] == code
+    assert_quiet(err, platform)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_cli_unreachable(platform, command):
+    platform.fail_next(SERVICES, Failure.DROP_BEFORE)
+    code, out, err = run(command, env_of(platform))
+    assert code == 4 and out == ""
+    assert error_of(err)["code"] == "unreachable"
+    assert_quiet(err, platform)
+
+
+def test_cli_expired_on_second_day(platform, monkeypatch):
+    platform.add_class(DAY, time(9, 0), "Alpha", state="Borrable")
+    platform.add_class(NEXT, time(9, 0), "Beta", state="Borrable")
+    expire_after_first_day(platform, monkeypatch)
+    code, out, err = run(["bookings"], env_of(platform))
+    assert code == 3 and out == ""
+    assert error_of(err)["code"] == "session_expired"
+    assert_quiet(err, platform)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_cli_extra_argument(platform, command):
+    code, out, err = run([*command, "2026-11-26"], env_of(platform))
+    assert code == 2 and out == ""
+    assert error_of(err)["code"] == "usage_error"
+    assert platform.requests == []
+
+
+def test_help_lists_commands(platform):
+    code, out, _ = run(["--help"], env_of(platform))
+    assert code == 0
+    for text in ("wodbuster bookings", "wodbuster credits", "NoPuntuable"):
+        assert text in out
+
+
+def test_cli_bookings_has_no_feedback(platform, monkeypatch):
+    platform.add_class(DAY, time(13, 30), "Open Box", state="Borrable")
+
+    def change(body):
+        body["Feedback"] = MARKERS[0]
+        body["ValoracionesPosibles"] = MARKERS[1]
+        class_item(body).update({"Puntuacion": MARKERS[2], "Url": MARKERS[3], "Coach": MARKERS[4]})
+
+    patch_services(platform, monkeypatch, change)
+    code, out, _ = run(["bookings"], env_of(platform))
+    assert code == 0
+    for marker in MARKERS:
+        assert marker not in out
+
+
+def test_cli_bookings_empty(platform):
+    code, out, err = run(["bookings"], env_of(platform))
+    assert code == 0 and err == ""
+    assert one_json(out) == {"today": "2026-11-25", "from": "2026-10-26", "to": "2026-12-05",
+                             "bookings": []}
+    assert platform.requests == [SERVICES]
+
+
+def test_cli_negative_credits(platform):
+    platform.bonos = -1.0
+    code, out, _ = run(["credits"], env_of(platform))
+    assert code == 0
+    assert one_json(out)["credits"] == -1
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("error, code", [
+    (KeyboardInterrupt(), "interrupted"),
+    (RuntimeError("boom"), "internal_error"),
+])
+def test_cli_interrupt(platform, monkeypatch, command, error, code):
+    def broken(self):
+        raise error
+
+    monkeypatch.setattr(WodBusterClient, "read_services", broken)
+    exit_code, out, err = run(command, env_of(platform))
+    assert exit_code == 4 and out == ""
+    assert error_of(err)["code"] == code
+    assert platform.requests == []
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_cli_zone(platform, tmp_path, command):
+    code, out, _ = run(command, env_of(platform, WODBUSTER_TZ="Pacific/Kiritimati"))
+    assert code == 0
+    assert one_json(out)["today"] == "2026-11-26"
+    platform.reset()
+    code, out, err = run(command, env_of(platform, WODBUSTER_TZ="Nowhere/City"))
+    assert code == 3 and out == ""
+    assert error_of(err)["code"] == "config_error"
+    code, out, err = run(command, {"XDG_CONFIG_HOME": str(tmp_path / "cfg")})
+    assert code == 3 and out == ""
+    assert error_of(err)["code"] == "config_error"
+    assert platform.requests == []
+
+
+def test_cli_ascii(platform):
+    platform.add_class(DAY, time(13, 30), "Fuerza Activa \u00f1", state="Borrable")
+    _, out, _ = run(["bookings"], env_of(platform))
+    assert out.isascii()
+    assert one_json(out)["bookings"][0]["activity"] == "Fuerza Activa \u00f1"
+    for command in COMMANDS:
+        code, out, _ = run([*command, "--help"], env_of(platform))
+        assert code == 0 and out.isascii()
