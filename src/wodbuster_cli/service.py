@@ -42,7 +42,7 @@ class BookingService:
             else:
                 listed.append(ListedBooking(booking.date, found.time, found.activity, found.state,
                                             booking.waiting))
-        listed.sort(key=lambda item: (item.date, item.time))
+        listed.sort(key=lambda item: (item.date, item.time, item.waiting))
         return services, tuple(listed)
 
     def credits(self) -> Services:

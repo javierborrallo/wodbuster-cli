@@ -3,7 +3,7 @@ from datetime import date, time
 import pytest
 
 from stub_server import LOAD, SERVICES, Failure
-from test_cli import NOW, env_of, error_of, one_json, run
+from test_cli import env_of, error_of, one_json, run
 from test_client import assert_clean
 from wodbuster_cli.client import WodBusterClient
 from wodbuster_cli.errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
@@ -144,7 +144,7 @@ def test_bad_shape(platform, monkeypatch, change):
     patch_services(platform, monkeypatch, change)
     with pytest.raises(UnexpectedResponse) as info:
         read(platform)
-    assert info.value.__context__ is None
+    assert_clean(info.value, platform.session)
 
 
 def test_bad_shape_in_waiting_item(platform, monkeypatch):
@@ -386,6 +386,7 @@ def test_cli_extra_argument(platform, command):
     code, out, err = run([*command, "2026-11-26"], env_of(platform))
     assert code == 2 and out == ""
     assert error_of(err)["code"] == "usage_error"
+    assert_quiet(err, platform)
     assert platform.requests == []
 
 
@@ -439,6 +440,7 @@ def test_cli_interrupt(platform, monkeypatch, command, error, code):
     exit_code, out, err = run(command, env_of(platform))
     assert exit_code == 4 and out == ""
     assert error_of(err)["code"] == code
+    assert_quiet(err, platform)
     assert platform.requests == []
 
 
@@ -451,9 +453,11 @@ def test_cli_zone(platform, tmp_path, command):
     code, out, err = run(command, env_of(platform, WODBUSTER_TZ="Nowhere/City"))
     assert code == 3 and out == ""
     assert error_of(err)["code"] == "config_error"
+    assert_quiet(err, platform)
     code, out, err = run(command, {"XDG_CONFIG_HOME": str(tmp_path / "cfg")})
     assert code == 3 and out == ""
     assert error_of(err)["code"] == "config_error"
+    assert_quiet(err, platform)
     assert platform.requests == []
 
 
