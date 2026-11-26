@@ -63,7 +63,8 @@ wodbuster cancel 2026-12-02 Wednesday 18:00 crossfit
       "capacity": 12,
       "booked": 7,
       "full": false,
-      "state": "Inscribible"
+      "state": "Inscribible",
+      "waiting": false
     }
   ]
 }
@@ -74,6 +75,18 @@ wodbuster cancel 2026-12-02 Wednesday 18:00 crossfit
 `book` and `cancel` ignore accents and case in class names and treat symbols as spaces, so `crossfit` finds
 `CrossFit+` and `hyrox` finds `Hyrox-`. Cancelling a full class can lose your spot;
 the result says so.
+
+## Waiting list
+
+When a class is full, `book` books nothing and doesn't add you to the waiting list. Join it yourself:
+
+```bash
+wodbuster waitlist join  2026-12-02 Wednesday 18:00 crossfit
+wodbuster waitlist leave 2026-12-02 Wednesday 18:00 crossfit
+```
+
+`join` works only on a full class; on one with free spots it answers `not_full` and sends nothing.
+In `list`, `"waiting": true` marks the classes whose waiting list you are on.
 
 ## Output and errors
 
@@ -95,7 +108,7 @@ change.
 
 ## Limitations
 
-- On 25 and 26 November 2026, login, `list`, `book` and `cancel` worked live on Linux at one gym,
+- On 25 and 26 November 2026, login, `list`, `book`, `cancel` and the waiting list worked live on Linux at one gym,
   and WodBuster returned the requested day around midnight. macOS and a VPS haven't been tested.
 - WodBuster's cookie policy says a session lasts up to 45 days. I haven't measured it.
 - The CLI needs the system time zone database.
