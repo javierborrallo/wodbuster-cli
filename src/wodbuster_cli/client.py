@@ -2,18 +2,20 @@
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import httpx
 
 from .errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
-from .models import Action, GymClass
+from .models import Action, Booking, GymClass, Services
 from .session import Session
 
 HANDLERS_PATH = "/athlete/handlers/"
+SERVICES_PATH = "/api/ui/Master_MisServicios"
 LOAD = "LoadClass"
 HANDLER_OF = {Action.BOOK: "Calendario_Inscribir", Action.CANCEL: "Calendario_Borrar",
               Action.JOIN: "Calendario_Avisar", Action.LEAVE: "Calendario_NoAvisar"}
@@ -24,6 +26,8 @@ EXPIRED_MARKER = b"401.2"
 HOUR_PATTERN = re.compile(r"(\d\d):(\d\d):(\d\d)", re.ASCII)
 KNOWN_TYPES = (*JSON_TYPES, HTML_TYPE, "text/plain", "application/xml")
 HTTP_LOGGERS = ("httpx", "httpcore")
+SECONDS_PER_DAY = 86400
+EPOCH = date(1970, 1, 1)
 
 
 def silence_http_loggers() -> None:
@@ -43,6 +47,27 @@ def _is_day(value: Any, ticks: str) -> bool:
 
 def _non_negative_int(value: Any) -> bool:
     return type(value) is int and value >= 0
+
+
+def _day_of(value: Any) -> date | None:
+    """Return the day of a Unix time at 00:00 UTC, or None for any other value."""
+    if type(value) is not int or value % SECONDS_PER_DAY != 0:
+        return None
+    try:
+        return EPOCH + timedelta(days=value // SECONDS_PER_DAY)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _time_of(text: Any) -> time | None:
+    """Return the time of an HH:MM:SS text, or None when the text is not a valid time."""
+    parts = HOUR_PATTERN.fullmatch(text) if isinstance(text, str) else None
+    if parts is None:
+        return None
+    h, m, sec = (int(p) for p in parts.groups())
+    if h > 23 or m > 59 or sec > 59:
+        return None
+    return time(h, m, sec)
 
 
 def _no_constant(name: str) -> None:
@@ -124,6 +149,57 @@ class WodBusterClient:
             classes += self._hour(day, hour, seen)
         return tuple(classes)
 
+    def read_services(self) -> Services:
+        """Read the bookings, the waits and the credits of the platform window."""
+        body = self._get_path(SERVICES_PATH, {"id": self._idu})
+        if not isinstance(body, dict):
+            raise _reject()
+        start = _day_of(body.get("Desde"))
+        end = _day_of(body.get("Hasta"))
+        credits_end = _day_of(body.get("BonosFechaFin"))
+        credits = self._credits(body.get("Bonos"))
+        if start is None or end is None or credits_end is None or credits is None or start >= end:
+            raise _reject()
+        bookings = self._bookings(body.get("Reservas"), False) + self._bookings(body.get("Espera"), True)
+        return Services(start, end, credits, credits_end, bookings)
+
+    @staticmethod
+    def _credits(value: Any) -> int | None:
+        if type(value) not in (int, float):
+            return None
+        if type(value) is float and (not math.isfinite(value) or value != math.floor(value)):
+            return None
+        return int(value)
+
+    @staticmethod
+    def _bookings(days: Any, waiting: bool) -> tuple[Booking, ...]:
+        if not isinstance(days, list):
+            raise _reject()
+        found: list[Booking] = []
+        for entry in days:
+            day = _day_of(entry.get("Fecha")) if isinstance(entry, dict) else None
+            classes = entry.get("Clases") if isinstance(entry, dict) else None
+            if day is None or not isinstance(classes, list):
+                raise _reject()
+            for item in classes:
+                found.append(WodBusterClient._booking(day, item, waiting))
+        return tuple(found)
+
+    @staticmethod
+    def _booking(day: date, item: Any, waiting: bool) -> Booking:
+        if not isinstance(item, dict):
+            raise _reject()
+        raw_id = item.get("Id")
+        at = _time_of(item.get("Hora"))
+        id_ok = type(raw_id) is int or (isinstance(raw_id, str) and raw_id != "")
+        if not id_ok or at is None:
+            raise _reject()
+        if not waiting:
+            lost, deleted = item.get("Perdida"), item.get("Borrada")
+            if not isinstance(lost, bool) or not isinstance(deleted, bool) or lost or deleted:
+                raise _reject()
+        return Booking(str(raw_id), day, at, waiting)
+
     def send(self, action: Action, gym_class: GymClass, *, confirm: bool = False) -> WriteReply | None:
         """Send one write request and read the reply. Return None for a waiting list reply."""
         if confirm and action is not Action.CANCEL:
@@ -170,7 +246,10 @@ class WodBusterClient:
         return {"ticks": str(ticks), "idu": self._idu, "_": str(millis)}
 
     def _get(self, handler: str, params: dict[str, str]) -> Any:
-        url = f"{self._base_url}{HANDLERS_PATH}{handler}.ashx"
+        return self._get_path(f"{HANDLERS_PATH}{handler}.ashx", params)
+
+    def _get_path(self, path: str, params: dict[str, str]) -> Any:
+        url = f"{self._base_url}{path}"
         response = None
         failure: type[Exception] | None = None
         kind = ""
@@ -205,15 +284,10 @@ class WodBusterClient:
     def _hour(day: date, hour: Any, seen: set[str]) -> list[GymClass]:
         if not isinstance(hour, dict):
             raise _reject()
-        text = hour.get("Hora")
-        parts = HOUR_PATTERN.fullmatch(text) if isinstance(text, str) else None
+        at = _time_of(hour.get("Hora"))
         values = hour.get("Valores")
-        if parts is None or not isinstance(values, list):
+        if at is None or not isinstance(values, list):
             raise _reject()
-        h, m, sec = (int(p) for p in parts.groups())
-        if h > 23 or m > 59 or sec > 59:
-            raise _reject()
-        at = time(h, m, sec)
         return [WodBusterClient._value(day, at, item, seen) for item in values]
 
     @staticmethod

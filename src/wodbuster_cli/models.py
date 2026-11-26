@@ -62,3 +62,29 @@ class Result:
     gym_class: GymClass | None = None
     alternatives: tuple[GymClass, ...] = ()
     message: str = ""
+
+
+@dataclass(frozen=True)
+class Booking:
+    id: str
+    date: date
+    time: time
+    waiting: bool
+
+
+@dataclass(frozen=True)
+class Services:
+    start: date
+    end: date
+    credits: int
+    credits_end: date
+    bookings: tuple[Booking, ...]
+
+
+@dataclass(frozen=True)
+class ListedBooking:
+    date: date
+    time: time
+    activity: str | None
+    state: str | None
+    waiting: bool
