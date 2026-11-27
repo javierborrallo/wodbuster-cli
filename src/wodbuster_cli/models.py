@@ -96,3 +96,18 @@ class ListedBooking:
     activity: str | None
     state: str | None
     waiting: bool
+
+
+@dataclass(frozen=True)
+class Wod:
+    activities: tuple[str, ...]
+    board: str | None
+    text: str
+    images: tuple[str, ...]
+    links: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DayWods:
+    wods: tuple[Wod, ...]
+    opens_in: float | None = None

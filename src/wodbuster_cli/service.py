@@ -5,7 +5,7 @@ from datetime import date, time
 from .client import WodBusterClient, WriteReply
 from .errors import Unreachable
 from .matching import find
-from .models import WEEKDAYS, Action, Day, GymClass, ListedBooking, Outcome, Result, Services
+from .models import WEEKDAYS, Action, Day, DayWods, GymClass, ListedBooking, Outcome, Result, Services
 
 BOOKABLE = "Inscribible"
 BOOKED = "Borrable"
@@ -32,6 +32,9 @@ class BookingService:
 
     def list_day(self, day: date) -> Day:
         return self._client.load_day_opening(day)
+
+    def list_wods(self, day: date) -> DayWods:
+        return self._client.load_wods(day)
 
     def bookings(self) -> tuple[Services, tuple[ListedBooking, ...]]:
         """Read the bookings and waits of the window and join each one to its class."""

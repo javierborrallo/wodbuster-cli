@@ -11,8 +11,9 @@ from typing import Any
 import httpx
 
 from .errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
-from .models import Action, Booking, Day, GymClass, Services
+from .models import Action, Booking, Day, DayWods, GymClass, Services, Wod
 from .session import Session
+from .wod import extract_wod_content
 
 HANDLERS_PATH = "/athlete/handlers/"
 SERVICES_PATH = "/api/ui/Master_MisServicios"
@@ -82,13 +83,34 @@ def _finite_float(text: str) -> float:
     return value
 
 
+_INVALID_JSON = object()
+
+
+def _parse_json_text(text: str) -> Any:
+    """Return the decoded JSON of a string, or _INVALID_JSON when invalid."""
+    try:
+        return json.loads(text, parse_constant=_no_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError):
+        return _INVALID_JSON
+
+
 def _parse_json(body: bytes) -> Any:
     """Return the decoded JSON or None when the body is not valid JSON."""
     try:
-        return json.loads(body.decode("utf-8-sig"), parse_constant=_no_constant,
-                          parse_float=_finite_float)
-    except (ValueError, RecursionError):
+        text = body.decode("utf-8-sig")
+    except ValueError:
         return None
+    decoded = _parse_json_text(text)
+    return None if decoded is _INVALID_JSON else decoded
+
+
+def _board_id(value: Any) -> str | None:
+    """Normalise an integer or non-empty string IdPizarra to str, else None."""
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, str) and value != "":
+        return value
+    return None
 
 
 def _parse_opens_in(body: dict[str, Any], *, is_empty: bool) -> float | None:
@@ -176,6 +198,88 @@ class WodBusterClient:
         """Read the classes of one day along with its publication countdown, if any."""
         body, classes = self._fetch_day(day)
         return Day(classes, _parse_opens_in(body, is_empty=not classes))
+
+    def load_wods(self, day: date) -> DayWods:
+        """Read the WOD boards of one day along with its publication countdown, if any."""
+        params = self._params(day)
+        body = self._get(LOAD, params)
+        data = body.get("Data") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            raise _reject()
+        if not _is_day(body.get("ToDay"), params["ticks"]):
+            raise _reject("response is not for the requested day")
+        activities_by_board = self._board_activities(data)
+        raw_entries = self._parse_clases_desc(body.get("ClasesDesc"))
+        wods = tuple(self._wod(entry, activities_by_board) for entry in raw_entries)
+        return DayWods(wods, _parse_opens_in(body, is_empty=(not data and not wods)))
+
+    @staticmethod
+    def _board_activities(data: list[Any]) -> dict[str, list[str]]:
+        by_board: dict[str, list[str]] = {}
+        for hour in data:
+            if not isinstance(hour, dict):
+                raise _reject()
+            values = hour.get("Valores")
+            if not isinstance(values, list):
+                raise _reject()
+            for item in values:
+                valor = item.get("Valor") if isinstance(item, dict) else None
+                if not isinstance(valor, dict):
+                    raise _reject()
+                name = valor.get("Nombre")
+                if not isinstance(name, str) or not name:
+                    raise _reject()
+                raw_board = valor.get("IdPizarra")
+                if raw_board is None:
+                    continue
+                bid = _board_id(raw_board)
+                if bid is None:
+                    raise _reject()
+                names = by_board.setdefault(bid, [])
+                if name not in names:
+                    names.append(name)
+        return by_board
+
+    @staticmethod
+    def _parse_clases_desc(raw: Any) -> list[Any]:
+        if raw is None:
+            return []
+        if isinstance(raw, list):
+            return raw
+        if isinstance(raw, str):
+            if raw.strip() == "":
+                return []
+            decoded = _parse_json_text(raw)
+            if decoded is None:
+                return []
+            if decoded is _INVALID_JSON or not isinstance(decoded, list):
+                raise _reject()
+            return decoded
+        raise _reject()
+
+    @staticmethod
+    def _wod(entry: Any, by_board: dict[str, list[str]]) -> Wod:
+        if not isinstance(entry, dict):
+            raise _reject()
+        bid = _board_id(entry.get("IdPizarra"))
+        if bid is None:
+            raise _reject()
+        raw_board = entry.get("Nombre")
+        if raw_board is None:
+            board: str | None = None
+        elif isinstance(raw_board, str):
+            board = raw_board.strip() or None
+        else:
+            raise _reject()
+        raw_desc = entry.get("Descripcion")
+        if raw_desc is None:
+            desc = ""
+        elif isinstance(raw_desc, str):
+            desc = raw_desc
+        else:
+            raise _reject()
+        text, images, links = extract_wod_content(desc)
+        return Wod(tuple(by_board.get(bid, ())), board, text, images, links)
 
     def read_services(self) -> Services:
         """Read the bookings, the waits and the credits of the platform window."""

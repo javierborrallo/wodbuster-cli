@@ -86,7 +86,7 @@ def _ticks(day: date) -> int:
 
 class _Class:
     def __init__(self, id: int, day: date, at: time, activity: str, capacity: int, others: int,
-                 late: bool = False):
+                 late: bool = False, board_id: Any = None):
         self.id = id
         self.date = day
         self.time = at
@@ -97,6 +97,7 @@ class _Class:
         self.user = False
         self.waiting = False
         self.late = late
+        self.board_id = board_id
         self.override: str | None = None
         self.add_others(others)
 
@@ -163,6 +164,8 @@ class StubServer:
         self.today_shift = 0
         self._day_opens_in: dict[int, Any] = {}
         self._day_no_classes: dict[int, Any] = {}
+        self._day_wods: dict[int, Any] = {}
+        self._day_raw_data: dict[int, Any] = {}
         self.requests: list[str] = []
         self.login_mode = LoginMode.OK
         self.login_posts: list[dict[str, str]] = []
@@ -220,9 +223,9 @@ class StubServer:
 
     def add_class(self, date: date, time: time, activity: str, *, capacity: int = 10,
                   booked: int = 0, state: str | None = None, waiting: bool = False,
-                  late: bool = False) -> str:
+                  late: bool = False, board_id: Any = None) -> str:
         with self._lock:
-            item = _Class(self._next_id, date, time, activity, capacity, booked, late)
+            item = _Class(self._next_id, date, time, activity, capacity, booked, late, board_id)
             self._next_id += 1
             if state is not None:
                 item.set_state(state)
@@ -245,6 +248,20 @@ class StubServer:
             else:
                 self._day_opens_in.pop(t, None)
             self._day_no_classes[t] = no_classes
+
+    def set_day_wods(self, day: date, entries: list[dict[str, Any]] | None = None, *,
+                     raw: Any = ..., raw_data: Any = ...) -> None:
+        """Configure ClasesDesc (JSON-encoded string by default) and optional raw Data for one day."""
+        with self._lock:
+            t = _ticks(day)
+            if raw is not ...:
+                self._day_wods[t] = raw
+            elif entries is not None:
+                self._day_wods[t] = json.dumps(entries)
+            else:
+                self._day_wods.pop(t, None)
+            if raw_data is not ...:
+                self._day_raw_data[t] = raw_data
 
     def add_ghost_booking(self, day: date, at: time) -> str:
         """Add a Reservas item whose id no class has."""
@@ -409,12 +426,16 @@ class StubServer:
                         hours.setdefault(item.time, []).append(self._value(item))
             body: dict[str, Any] = {
                 "ToDay": None if ticks is None else ticks + self.today_shift,
-                "Data": [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)],
+                "Data": (self._day_raw_data[ticks]
+                         if ticks is not None and ticks in self._day_raw_data
+                         else [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)]),
             }
             if ticks is not None and ticks in self._day_opens_in:
                 body["SegundosHastaPublicacion"] = self._day_opens_in[ticks]
             if ticks is not None and ticks in self._day_no_classes:
                 body["TipoNoClases"] = self._day_no_classes[ticks]
+            if ticks is not None and ticks in self._day_wods:
+                body["ClasesDesc"] = self._day_wods[ticks]
             return body
 
     @staticmethod
@@ -424,6 +445,7 @@ class StubServer:
             "Valor": {
                 "Id": item.id,
                 "Nombre": item.activity,
+                "IdPizarra": item.board_id,
                 "Plazas": item.capacity,
                 "HoraComienzo": item.time.strftime("%H:%M:%S"),
                 "AtletasEntrenando": item.athletes(),
