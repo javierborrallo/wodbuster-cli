@@ -49,3 +49,14 @@ def find(classes: Sequence[GymClass], at: time, activity: str) -> Match:
         return Match(None, Outcome.AMBIGUOUS, tuple(found))
     near = [c for c in classes if c in same_time or normalise(c.activity) == wanted]
     return Match(None, Outcome.NO_MATCH, tuple(near))
+
+
+def select(names: Sequence[Sequence[str]], activity: str) -> tuple[int, ...]:
+    """Return the indexes whose names hold the text. If none, the indexes whose names hold the normalised name."""
+    wanted = normalise(activity)
+    if not wanted:
+        return ()
+    exact = tuple(i for i, group in enumerate(names) if activity in group)
+    if exact:
+        return exact
+    return tuple(i for i, group in enumerate(names) if any(normalise(n) == wanted for n in group))

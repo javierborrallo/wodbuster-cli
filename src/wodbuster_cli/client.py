@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from .errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
-from .models import Action, Booking, Day, DayWods, GymClass, Services, Wod
+from .models import Action, Booking, BoardClass, Day, DayBoards, DayWods, GymClass, Services, Wod
 from .session import Session
 from .wod import extract_wod_content
 
@@ -199,8 +199,8 @@ class WodBusterClient:
         body, classes = self._fetch_day(day)
         return Day(classes, _parse_opens_in(body, is_empty=not classes))
 
-    def load_wods(self, day: date) -> DayWods:
-        """Read the WOD boards of one day along with its publication countdown, if any."""
+    def _checked_day(self, day: date) -> tuple[dict[str, Any], list[Any]]:
+        """Read one day. Return the body and its Data list after the day check."""
         params = self._params(day)
         body = self._get(LOAD, params)
         data = body.get("Data") if isinstance(body, dict) else None
@@ -208,10 +208,53 @@ class WodBusterClient:
             raise _reject()
         if not _is_day(body.get("ToDay"), params["ticks"]):
             raise _reject("response is not for the requested day")
+        return body, data
+
+    def load_wods(self, day: date) -> DayWods:
+        """Read the WOD boards of one day along with its publication countdown, if any."""
+        body, data = self._checked_day(day)
         activities_by_board = self._board_activities(data)
         raw_entries = self._parse_clases_desc(body.get("ClasesDesc"))
         wods = tuple(self._wod(entry, activities_by_board) for entry in raw_entries)
         return DayWods(wods, _parse_opens_in(body, is_empty=(not data and not wods)))
+
+    def load_day_boards(self, day: date) -> DayBoards:
+        """Read the classes of one day with the board of each class and the WOD of each board."""
+        body, data = self._checked_day(day)
+        activities_by_board = self._board_activities(data)
+        classes = self._board_classes(data)
+        grouped: dict[str, list[Wod]] = {}
+        for entry in self._parse_clases_desc(body.get("ClasesDesc")):
+            wod = self._wod(entry, activities_by_board)
+            grouped.setdefault(_board_id(entry["IdPizarra"]) or "", []).append(wod)
+        return DayBoards(classes, tuple((bid, tuple(wods)) for bid, wods in grouped.items()))
+
+    @staticmethod
+    def _board_classes(data: list[Any]) -> tuple[BoardClass, ...]:
+        classes: list[BoardClass] = []
+        seen: set[str] = set()
+        for hour in data:
+            at = _time_of(hour.get("Hora"))
+            if at is None:
+                raise _reject()
+            for item in hour["Valores"]:
+                classes.append(WodBusterClient._board_class(at, item["Valor"], seen))
+        return tuple(classes)
+
+    @staticmethod
+    def _board_class(at: time, valor: dict[str, Any], seen: set[str]) -> BoardClass:
+        raw_id = valor.get("Id")
+        if not (type(raw_id) is int or (isinstance(raw_id, str) and raw_id != "")):
+            raise _reject()
+        class_id = str(raw_id)
+        if class_id in seen:
+            raise _reject()
+        seen.add(class_id)
+        raw_board = valor.get("IdPizarra")
+        board_id = None if raw_board is None else _board_id(raw_board)
+        if raw_board is not None and board_id is None:
+            raise _reject()
+        return BoardClass(class_id, at, valor["Nombre"], board_id)
 
     @staticmethod
     def _board_activities(data: list[Any]) -> dict[str, list[str]]:

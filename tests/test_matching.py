@@ -2,7 +2,7 @@ from datetime import date, time
 
 import pytest
 
-from wodbuster_cli.matching import Match, find, normalise
+from wodbuster_cli.matching import Match, find, normalise, select
 from wodbuster_cli.models import GymClass, Outcome
 
 DAY = date(2026, 11, 25)
@@ -153,3 +153,38 @@ def test_two_identical_classes_are_ambiguous():
 
 def test_empty_schedule():
     assert find([], time(9, 0), "Alpha") == Match(None, Outcome.NO_MATCH, ())
+
+
+# --- select ---
+
+
+def test_select_exact_beats_normalised_globally():
+    names = [("board sport",), ("Board Sport",), ("BOARD SPORT",)]
+    assert select(names, "Board Sport") == (1,)
+
+
+def test_select_normalised_when_no_exact():
+    assert select([("Free Training",), ("Board Sport",)], "board sport") == (1,)
+
+
+def test_select_symbols_match_by_normalisation():
+    assert select([("Hyrox.",), ("CrossFit",)], "Hyrox") == (0,)
+
+
+def test_select_no_substring():
+    assert select([("Open Box",)], "Box") == ()
+
+
+def test_select_keeps_order_of_several_indexes():
+    names = [("Board Sport",), ("Other",), ("Board Sport.", "Board Sport"), ("Board Sport",)]
+    assert select(names, "Board Sport") == (0, 2, 3)
+
+
+def test_select_empty_tuples_never_match():
+    assert select([(), ("Board Sport",), ()], "Board Sport") == (1,)
+    assert select([()], "x") == ()
+
+
+def test_select_empty_normalised_activity_gives_nothing():
+    assert select([("---",), ("",)], "---") == ()
+    assert select([("",)], "") == ()

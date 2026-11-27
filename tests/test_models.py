@@ -1,6 +1,6 @@
 from datetime import date, time
 
-from wodbuster_cli.models import Action, GymClass, Outcome, Result
+from wodbuster_cli.models import Action, DayBoards, GymClass, Outcome, Result, Wod, WodStatus
 
 
 def make(booked: int, capacity: int = 4) -> GymClass:
@@ -59,3 +59,14 @@ def test_action_values():
 def test_result_defaults():
     r = Result(Outcome.DONE, Action.BOOK)
     assert r.gym_class is None and r.alternatives == () and r.message == ""
+
+
+def test_wod_status_values():
+    assert {s.value for s in WodStatus} == {"found", "no_board", "not_published", "class_not_found"}
+
+
+def test_day_boards_wods_of():
+    wod = Wod(("Board Sport",), "Board A", "text", (), ())
+    boards = DayBoards((), (("1", (wod,)),))
+    assert boards.wods_of("1") == (wod,)
+    assert boards.wods_of("2") == ()

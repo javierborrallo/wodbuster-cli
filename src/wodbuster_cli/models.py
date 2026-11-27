@@ -111,3 +111,41 @@ class Wod:
 class DayWods:
     wods: tuple[Wod, ...]
     opens_in: float | None = None
+
+
+class WodStatus(StrEnum):
+    FOUND = "found"
+    NO_BOARD = "no_board"
+    NOT_PUBLISHED = "not_published"
+    CLASS_NOT_FOUND = "class_not_found"
+
+
+@dataclass(frozen=True)
+class BoardClass:
+    id: str
+    time: time
+    activity: str
+    board_id: str | None
+
+
+@dataclass(frozen=True)
+class DayBoards:
+    classes: tuple[BoardClass, ...]
+    wods_by_board: tuple[tuple[str, tuple[Wod, ...]], ...]
+
+    def wods_of(self, board_id: str) -> tuple[Wod, ...]:
+        """Return the wods of one board, or an empty tuple when the board has none."""
+        for bid, wods in self.wods_by_board:
+            if bid == board_id:
+                return wods
+        return ()
+
+
+@dataclass(frozen=True)
+class BookedWod:
+    date: date
+    time: time
+    activity: str | None
+    waiting: bool
+    status: WodStatus
+    wods: tuple[Wod, ...]

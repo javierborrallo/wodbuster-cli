@@ -4,8 +4,11 @@ from datetime import date, time
 
 from .client import WodBusterClient, WriteReply
 from .errors import Unreachable
-from .matching import find
-from .models import WEEKDAYS, Action, Day, DayWods, GymClass, ListedBooking, Outcome, Result, Services
+from .matching import find, select
+from .models import (
+    WEEKDAYS, Action, BookedWod, Booking, Day, DayBoards, DayWods, GymClass, ListedBooking, Outcome, Result, Services,
+    WodStatus,
+)
 
 BOOKABLE = "Inscribible"
 BOOKED = "Borrable"
@@ -33,8 +36,36 @@ class BookingService:
     def list_day(self, day: date) -> Day:
         return self._client.load_day_opening(day)
 
-    def list_wods(self, day: date) -> DayWods:
-        return self._client.load_wods(day)
+    def list_wods(self, day: date, activity: str | None = None) -> DayWods:
+        """Read the WOD boards of one day. With an activity, keep the boards that match it."""
+        day_wods = self._client.load_wods(day)
+        if activity is None:
+            return day_wods
+        keep = select([w.activities for w in day_wods.wods], activity)
+        return DayWods(tuple(day_wods.wods[i] for i in keep), day_wods.opens_in)
+
+    def booked_wods(self, today: date, activity: str | None = None) -> tuple[Services, tuple[BookedWod, ...]]:
+        """Read the bookings and waits from today on and join each one to the WODs of its class."""
+        services = self._client.read_services()
+        upcoming = [b for b in services.bookings if b.date >= today]
+        boards = {day: self._client.load_day_boards(day) for day in sorted({b.date for b in upcoming})}
+        items = [self._booked_wod(b, boards[b.date]) for b in upcoming]
+        items.sort(key=lambda item: (item.date, item.time, item.waiting))
+        if activity is not None:
+            keep = select([(i.activity,) if i.activity is not None else () for i in items], activity)
+            items = [items[i] for i in keep]
+        return services, tuple(items)
+
+    @staticmethod
+    def _booked_wod(booking: Booking, day: DayBoards) -> BookedWod:
+        found = next((c for c in day.classes if c.id == booking.id), None)
+        if found is None:
+            return BookedWod(booking.date, booking.time, None, booking.waiting, WodStatus.CLASS_NOT_FOUND, ())
+        if found.board_id is None:
+            return BookedWod(booking.date, found.time, found.activity, booking.waiting, WodStatus.NO_BOARD, ())
+        wods = day.wods_of(found.board_id)
+        status = WodStatus.FOUND if wods else WodStatus.NOT_PUBLISHED
+        return BookedWod(booking.date, found.time, found.activity, booking.waiting, status, wods)
 
     def bookings(self) -> tuple[Services, tuple[ListedBooking, ...]]:
         """Read the bookings and waits of the window and join each one to its class."""

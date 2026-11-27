@@ -12,7 +12,7 @@ import pytest
 from wodbuster_cli.client import WodBusterClient, WriteReply
 from wodbuster_cli.errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
 from stub_server import BOOK, CANCEL, JOIN, Failure
-from wodbuster_cli.models import Action, GymClass
+from wodbuster_cli.models import Action, BoardClass, GymClass
 from wodbuster_cli.session import Session
 
 DAY = date(2026, 11, 25)
@@ -735,3 +735,130 @@ def test_refused_connection_names_the_error():
             client.load_day(DAY)
     assert "(ConnectError)" in str(info.value)
     assert_clean(info.value, session)
+
+
+# --- load_day_boards ---
+
+
+def boards_body(hours, clases_desc="[]", **extra):
+    body = {"ToDay": ticks_of(DAY), "Data": [{"Hora": h, "Valores": v} for h, v in hours],
+            "ClasesDesc": clases_desc, **extra}
+    return json.dumps(body)
+
+
+def board_item(id=7, name="Board Sport", **valor_fields):
+    return {"Valor": {"Id": id, "Nombre": name, **valor_fields}}
+
+
+def desc(board, name, text="<p>WOD</p>"):
+    return {"IdPizarra": board, "Nombre": name, "Descripcion": text}
+
+
+def load_boards(body):
+    with Canned(json_reply(body)) as server, WodBusterClient(server.session) as client:
+        return client.load_day_boards(DAY)
+
+
+def test_load_day_boards_happy_path():
+    hours = [
+        ("09:00:00", [board_item(7, "Board Sport", IdPizarra=11), board_item("8", "Free Training", IdPizarra=None)]),
+        ("10:30:00", [board_item(9, "Board Sport.", IdPizarra=11)]),
+    ]
+    clases = json.dumps([desc("11", "Board A"), desc("11", "Board B"), desc("5", "Board C")])
+    boards = load_boards(boards_body(hours, clases))
+    assert boards.classes == (
+        BoardClass("7", time(9, 0), "Board Sport", "11"),
+        BoardClass("8", time(9, 0), "Free Training", None),
+        BoardClass("9", time(10, 30), "Board Sport.", "11"),
+    )
+    assert [w.board for w in boards.wods_of("11")] == ["Board A", "Board B"]
+    assert boards.wods_of("11")[0].activities == ("Board Sport", "Board Sport.")
+    assert boards.wods_of("5")[0].activities == ()
+    assert boards.wods_of("99") == ()
+    assert [b for b, _ in boards.wods_by_board] == ["11", "5"]
+
+
+def test_load_day_boards_empty_clases_desc():
+    boards = load_boards(boards_body([("09:00:00", [board_item(IdPizarra=3)])], "[]"))
+    assert boards.wods_by_board == ()
+    assert boards.classes == (BoardClass("7", time(9, 0), "Board Sport", "3"),)
+
+
+def test_load_day_boards_absent_idpizarra_is_no_board():
+    boards = load_boards(boards_body([("09:00:00", [board_item()])]))
+    assert boards.classes[0].board_id is None
+
+
+def test_load_day_boards_ignores_other_fields():
+    item = {"Valor": {"Id": 1, "Nombre": "Board Sport", "IdPizarra": 2}}
+    assert load_boards(boards_body([("09:00:00", [item])])).classes[0].id == "1"
+
+
+def test_load_day_boards_wrong_day():
+    body = json.loads(boards_body([]))
+    body["ToDay"] = ticks_of(DAY) + 86400
+    with pytest.raises(UnexpectedResponse):
+        load_boards(json.dumps(body))
+
+
+@pytest.mark.parametrize("data", [None, {}, "x"])
+def test_load_day_boards_data_must_be_list(data):
+    body = json.loads(boards_body([]))
+    body["Data"] = data
+    with pytest.raises(UnexpectedResponse):
+        load_boards(json.dumps(body))
+
+
+def test_load_day_boards_not_a_dict():
+    with pytest.raises(UnexpectedResponse):
+        load_boards("[]")
+
+
+def test_load_day_boards_repeated_id():
+    hours = [("09:00:00", [board_item(7)]), ("10:00:00", [board_item("7")])]
+    with pytest.raises(UnexpectedResponse):
+        load_boards(boards_body(hours))
+
+
+@pytest.mark.parametrize("hora", ["9:00", "25:00:00", None, 5])
+def test_load_day_boards_bad_hour(hora):
+    with pytest.raises(UnexpectedResponse):
+        load_boards(boards_body([(hora, [board_item()])]))
+
+
+@pytest.mark.parametrize("raw_id", [None, "", True, 1.5, [1]])
+def test_load_day_boards_bad_id(raw_id):
+    with pytest.raises(UnexpectedResponse):
+        load_boards(boards_body([("09:00:00", [board_item(raw_id)])]))
+
+
+@pytest.mark.parametrize("name", [None, "", 5])
+def test_load_day_boards_bad_name(name):
+    with pytest.raises(UnexpectedResponse):
+        load_boards(boards_body([("09:00:00", [board_item(name=name)])]))
+
+
+@pytest.mark.parametrize("board", [[1], "", True, {}])
+def test_load_day_boards_bad_idpizarra(board):
+    with pytest.raises(UnexpectedResponse):
+        load_boards(boards_body([("09:00:00", [board_item(IdPizarra=board)])]))
+
+
+def test_load_day_boards_bad_clases_desc():
+    with pytest.raises(UnexpectedResponse):
+        load_boards(boards_body([], "{not json"))
+
+
+@pytest.mark.parametrize("bad", [{"Id": None}, {"Id": ""}, {"Id": True}])
+def test_load_wods_does_not_validate_class_id(bad):
+    item = {"Valor": {"Nombre": "Board Sport", "IdPizarra": 1, **bad}}
+    body = boards_body([("09:00:00", [item])], json.dumps([desc("1", "Board A")]))
+    with Canned(json_reply(body)) as server, WodBusterClient(server.session) as client:
+        assert client.load_wods(DAY).wods[0].activities == ("Board Sport",)
+
+
+def test_load_wods_does_not_validate_hour_or_repeated_id():
+    hours = [("bad", [board_item(7, IdPizarra=1)]), ("25:99:99", [board_item(7, IdPizarra=1)])]
+    body = boards_body(hours, json.dumps([desc("1", "Board A")]))
+    with Canned(json_reply(body)) as server, WodBusterClient(server.session) as client:
+        assert len(client.load_wods(DAY).wods) == 1
