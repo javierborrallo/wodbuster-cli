@@ -161,6 +161,8 @@ class StubServer:
         self.write_count = 0
         self.write_params: list[dict[str, str]] = []
         self.today_shift = 0
+        self._day_opens_in: dict[int, Any] = {}
+        self._day_no_classes: dict[int, Any] = {}
         self.requests: list[str] = []
         self.login_mode = LoginMode.OK
         self.login_posts: list[dict[str, str]] = []
@@ -232,6 +234,17 @@ class StubServer:
         """Mark a class as a past booking: it appears in Reservas whatever its state."""
         with self._lock:
             self._listed.add(self._get(class_id).id)
+
+    def set_day_opening(self, day: date, opens_in: Any = None, *,
+                        no_classes: Any = "", include_opens_in: bool = True) -> None:
+        """Configure SegundosHastaPublicacion and TipoNoClases for one day."""
+        with self._lock:
+            t = _ticks(day)
+            if include_opens_in:
+                self._day_opens_in[t] = opens_in
+            else:
+                self._day_opens_in.pop(t, None)
+            self._day_no_classes[t] = no_classes
 
     def add_ghost_booking(self, day: date, at: time) -> str:
         """Add a Reservas item whose id no class has."""
@@ -394,8 +407,15 @@ class StubServer:
                 for item in self._classes.values():
                     if _ticks(item.date) == ticks:
                         hours.setdefault(item.time, []).append(self._value(item))
-            return {"ToDay": None if ticks is None else ticks + self.today_shift,
-                    "Data": [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)]}
+            body: dict[str, Any] = {
+                "ToDay": None if ticks is None else ticks + self.today_shift,
+                "Data": [{"Hora": at.strftime("%H:%M:%S"), "Valores": hours[at]} for at in sorted(hours)],
+            }
+            if ticks is not None and ticks in self._day_opens_in:
+                body["SegundosHastaPublicacion"] = self._day_opens_in[ticks]
+            if ticks is not None and ticks in self._day_no_classes:
+                body["TipoNoClases"] = self._day_no_classes[ticks]
+            return body
 
     @staticmethod
     def _value(item: _Class) -> dict:

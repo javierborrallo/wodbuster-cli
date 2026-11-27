@@ -30,6 +30,7 @@ class Outcome(StrEnum):
     NO_MATCH = "no_match"
     AMBIGUOUS = "ambiguous"
     LATE_CANCEL = "late_cancel"
+    NOT_PUBLISHED = "not_published"
 
 
 @dataclass(frozen=True)
@@ -56,12 +57,19 @@ class GymClass:
 
 
 @dataclass(frozen=True)
+class Day:
+    classes: tuple[GymClass, ...]
+    opens_in: float | None = None
+
+
+@dataclass(frozen=True)
 class Result:
     outcome: Outcome
     action: Action
     gym_class: GymClass | None = None
     alternatives: tuple[GymClass, ...] = ()
     message: str = ""
+    opens_in: float | None = None
 
 
 @dataclass(frozen=True)

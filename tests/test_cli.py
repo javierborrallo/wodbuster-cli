@@ -123,8 +123,9 @@ def test_result_shape(platform):
     code, out, _ = run(["book", "2026-11-25", "Wednesday", "17:30", "crossfit"], env_of(platform))
     body = one_json(out)
     assert code == 1 and body["outcome"] == "ambiguous"
-    assert set(body) == {"outcome", "action", "message", "class", "alternatives"}
+    assert set(body) == {"outcome", "action", "message", "class", "alternatives", "opens_at", "opens_in_seconds"}
     assert body["class"] is None and len(body["alternatives"]) == 2
+    assert body["opens_at"] is None and body["opens_in_seconds"] is None
     assert all(set(c) == CLASS_KEYS for c in body["alternatives"])
 
 
@@ -164,7 +165,7 @@ def test_error_exit(platform, monkeypatch, error, code):
     def boom(self, *a, **k):
         raise error("text")
 
-    monkeypatch.setattr(BookingService, "list_classes", boom)
+    monkeypatch.setattr(BookingService, "list_day", boom)
     got, out, err = run(["list", "2026-11-25"], env_of(platform))
     assert got == code and out == ""
     expected = {"code": error.code, "message": "text"}
@@ -227,7 +228,7 @@ def test_interrupted_list(platform, monkeypatch, raised):
     def boom(self, *a, **k):
         raise raised
 
-    monkeypatch.setattr(BookingService, "list_classes", boom)
+    monkeypatch.setattr(BookingService, "list_day", boom)
     code, out, err = run(["list", "2026-11-25"], env_of(platform))
     assert code == 4 and out == ""
     assert error_of(err)["code"] == ("interrupted" if raised is KeyboardInterrupt else "internal_error")

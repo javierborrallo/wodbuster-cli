@@ -66,11 +66,13 @@ wodbuster cancel 2026-12-02 Wednesday 18:00 crossfit
       "state": "Inscribible",
       "waiting": false
     }
-  ]
+  ],
+  "opens_at": null,
+  "opens_in_seconds": null
 }
 ```
 
-`today` uses `Europe/Madrid` time; set `WODBUSTER_TZ` to change it.
+`today` uses `Europe/Madrid` time; set `WODBUSTER_TZ` to change it. When a future day isn't published yet and WodBuster reports a countdown, `list` returns `"classes": []` with `"opens_at"` (in that time zone) and `"opens_in_seconds"`, and `book`, `cancel` and `waitlist` answer `not_published` (exit 1) with those same fields.
 
 `book` and `cancel` ignore accents and case in class names and treat symbols as spaces, so `crossfit` finds
 `CrossFit+` and `hyrox` finds `Hyrox-`. Cancelling a full class can lose your spot;

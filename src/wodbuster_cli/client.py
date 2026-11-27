@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from .errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
-from .models import Action, Booking, GymClass, Services
+from .models import Action, Booking, Day, GymClass, Services
 from .session import Session
 
 HANDLERS_PATH = "/athlete/handlers/"
@@ -27,6 +27,7 @@ HOUR_PATTERN = re.compile(r"(\d\d):(\d\d):(\d\d)", re.ASCII)
 KNOWN_TYPES = (*JSON_TYPES, HTML_TYPE, "text/plain", "application/xml")
 HTTP_LOGGERS = ("httpx", "httpcore")
 SECONDS_PER_DAY = 86400
+MAX_OPENS_IN_SECONDS = 366 * SECONDS_PER_DAY * 10
 EPOCH = date(1970, 1, 1)
 
 
@@ -90,6 +91,24 @@ def _parse_json(body: bytes) -> Any:
         return None
 
 
+def _parse_opens_in(body: dict[str, Any], *, is_empty: bool) -> float | None:
+    """Parse SegundosHastaPublicacion, returning positive seconds only on an empty unpublished day."""
+    raw = body.get("SegundosHastaPublicacion")
+    if raw is None:
+        return None
+    if type(raw) not in (int, float):
+        raise _reject()
+    if type(raw) is float and not math.isfinite(raw):
+        raise _reject()
+    if raw > MAX_OPENS_IN_SECONDS:
+        raise _reject()
+    if raw <= 0 or not is_empty:
+        return None
+    if body.get("TipoNoClases", "") != "":
+        return None
+    return float(raw)
+
+
 def _media_type(response: httpx.Response) -> str:
     raw = response.headers.get("content-type", "").split(";")[0].strip().lower()
     if not raw:
@@ -134,8 +153,8 @@ class WodBusterClient:
     def __repr__(self) -> str:
         return "WodBusterClient()"
 
-    def load_day(self, day: date) -> tuple[GymClass, ...]:
-        """Read the classes of one day."""
+    def _fetch_day(self, day: date) -> tuple[dict[str, Any], tuple[GymClass, ...]]:
+        """Read and validate the classes of one day, returning the raw dict and parsed classes."""
         params = self._params(day)
         body = self._get(LOAD, params)
         data = body.get("Data") if isinstance(body, dict) else None
@@ -147,7 +166,16 @@ class WodBusterClient:
         seen: set[str] = set()
         for hour in data:
             classes += self._hour(day, hour, seen)
-        return tuple(classes)
+        return body, tuple(classes)
+
+    def load_day(self, day: date) -> tuple[GymClass, ...]:
+        """Read the classes of one day."""
+        return self._fetch_day(day)[1]
+
+    def load_day_opening(self, day: date) -> Day:
+        """Read the classes of one day along with its publication countdown, if any."""
+        body, classes = self._fetch_day(day)
+        return Day(classes, _parse_opens_in(body, is_empty=not classes))
 
     def read_services(self) -> Services:
         """Read the bookings, the waits and the credits of the platform window."""

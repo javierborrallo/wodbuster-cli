@@ -5,7 +5,7 @@ from datetime import date, time
 from .client import WodBusterClient, WriteReply
 from .errors import Unreachable
 from .matching import find
-from .models import WEEKDAYS, Action, GymClass, ListedBooking, Outcome, Result, Services
+from .models import WEEKDAYS, Action, Day, GymClass, ListedBooking, Outcome, Result, Services
 
 BOOKABLE = "Inscribible"
 BOOKED = "Borrable"
@@ -29,6 +29,9 @@ class BookingService:
 
     def list_classes(self, day: date) -> tuple[GymClass, ...]:
         return self._client.load_day(day)
+
+    def list_day(self, day: date) -> Day:
+        return self._client.load_day_opening(day)
 
     def bookings(self) -> tuple[Services, tuple[ListedBooking, ...]]:
         """Read the bookings and waits of the window and join each one to its class."""
@@ -69,7 +72,11 @@ class BookingService:
         if not isinstance(activity, str):
             return Result(Outcome.NO_MATCH, action,
                           message=f"No class matches: the activity is not text, {weekday} {day.isoformat()}.")
-        match = find(self._client.load_day(day), at, activity)
+        loaded = self._client.load_day_opening(day)
+        if not loaded.classes and loaded.opens_in is not None:
+            return Result(Outcome.NOT_PUBLISHED, action, opens_in=loaded.opens_in,
+                          message=f"The schedule for this day is not published yet: {requested}.")
+        match = find(loaded.classes, at, activity)
         if match.gym_class is None:
             text = "No class matches" if match.outcome is Outcome.NO_MATCH else "Several classes match"
             return Result(match.outcome, action, alternatives=match.alternatives,

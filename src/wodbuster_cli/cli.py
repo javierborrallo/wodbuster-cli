@@ -75,8 +75,10 @@ Bookings and credits:
 Results of book, cancel and waitlist (field "outcome"):
   done, rejected, unknown, already_booked, full, finished, not_booked,
   already_waiting, not_full, not_waiting, unsupported_state,
-  date_mismatch, no_match, ambiguous, late_cancel.
+  date_mismatch, no_match, ambiguous, late_cancel, not_published.
   Every result goes to stdout, whatever the exit code.
+  opens_at and opens_in_seconds are set when a day's schedule is not published yet and carries a countdown (and null otherwise).
+  If a command returns no_match right after opens_at, read the day again.
 
 Exit codes:
   0  listed, done, or logged in
@@ -226,13 +228,28 @@ def _booking_json(b: ListedBooking) -> dict[str, Any]:
     }
 
 
-def _result_json(r: Result) -> dict[str, Any]:
+def _opening_json(opens_in: float | None, observed: datetime, zone: ZoneInfo) -> dict[str, Any]:
+    if opens_in is None:
+        return {"opens_at": None, "opens_in_seconds": None}
+    target_utc = observed.astimezone(UTC) + timedelta(seconds=opens_in)
+    if target_utc.microsecond > 0:
+        target_utc = target_utc.replace(microsecond=0) + timedelta(seconds=1)
+    else:
+        target_utc = target_utc.replace(microsecond=0)
+    return {
+        "opens_at": target_utc.astimezone(zone).isoformat(timespec="seconds"),
+        "opens_in_seconds": math.ceil(opens_in),
+    }
+
+
+def _result_json(r: Result, observed: datetime, zone: ZoneInfo) -> dict[str, Any]:
     return {
         "outcome": r.outcome.value,
         "action": r.action.value,
         "message": r.message,
         "class": None if r.gym_class is None else _class_json(r.gym_class),
         "alternatives": [_class_json(c) for c in r.alternatives],
+        **_opening_json(r.opens_in, observed, zone),
     }
 
 
@@ -357,11 +374,13 @@ class _Run:
         with WodBusterClient(resolved.session) as client:
             service = BookingService(client)
             if args.command == "list":
-                classes = service.list_classes(args.date)
+                day_data = service.list_day(args.date)
+                observed = self.now()
                 emit(self.out, {
                     "today": moment.astimezone(zone).date().isoformat(),
                     "date": args.date.isoformat(),
-                    "classes": [_class_json(c) for c in classes],
+                    "classes": [_class_json(c) for c in day_data.classes],
+                    **_opening_json(day_data.opens_in, observed, zone),
                 })
                 return EXIT_OK
             if args.command == "bookings":
@@ -389,7 +408,8 @@ class _Run:
                 result = service.cancel(args.date, args.weekday, args.time, args.activity, late=args.late)
             else:
                 result = service.book(args.date, args.weekday, args.time, args.activity)
-            emit(self.out, _result_json(result))
+            observed = self.now()
+            emit(self.out, _result_json(result, observed, zone))
             return _exit_of_result(result)
 
 

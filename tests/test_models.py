@@ -47,7 +47,7 @@ def test_outcome_values():
     assert {o.value for o in Outcome} == {
         "done", "rejected", "unknown", "already_booked", "full", "finished",
         "not_booked", "already_waiting", "not_full", "not_waiting", "unsupported_state", "date_mismatch",
-        "no_match", "ambiguous", "late_cancel",
+        "no_match", "ambiguous", "late_cancel", "not_published",
     }
 
 
