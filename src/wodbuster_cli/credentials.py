@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TextIO
 
-from .errors import ConfigError, UsageError
+from .errors import BoxNotFound, ConfigError, UsageError
 from .login import parse_box
 
 ENV_BOX = "WODBUSTER_BOX"
@@ -18,14 +18,17 @@ YES_ANSWERS = ("", "y", "yes")
 NO_ANSWERS = ("n", "no")
 NOT_INTERACTIVE = (
     "no terminal for prompts. Use `wodbuster auth login --web`, or give "
-    "--email-file and --password-file (or WODBUSTER_EMAIL and WODBUSTER_PASSWORD) "
-    "and --box (or WODBUSTER_BOX)"
+    "--email-file and --password-file (or WODBUSTER_EMAIL and WODBUSTER_PASSWORD); "
+    "--box (or WODBUSTER_BOX) is optional and only needed if auto-detection fails"
+)
+BOX_NOT_FOUND_MESSAGE = (
+    "Could not detect your box automatically. Run auth login again with --box HOST or WODBUSTER_BOX."
 )
 
 
 @dataclass(frozen=True, repr=False)
 class Credentials:
-    box: str
+    box: str | None
     email: str
     password: str
     remember: bool
@@ -127,23 +130,37 @@ def _remember(terminal: Terminal) -> bool:
             return False
 
 
+def ask_box(terminal: Terminal) -> str:
+    """Prompt on an interactive terminal for the box host until valid; raise BoxNotFound on EOF."""
+    prompt = "Could not detect your box automatically. Box host (for example mybox.wodbuster.com): "
+    while True:
+        try:
+            answer = terminal.ask(prompt)
+        except ConfigError:
+            raise BoxNotFound(BOX_NOT_FOUND_MESSAGE) from None
+        try:
+            return parse_box(answer)
+        except ConfigError:
+            prompt = "Enter a valid box host (for example mybox.wodbuster.com): "
+
+
 def collect(args: argparse.Namespace, env: Mapping[str, str], terminal: Terminal) -> Credentials:
     """Return the login values from options, the environment or the terminal."""
-    raw_box = args.box if args.box is not None else (env.get(ENV_BOX) or None)
-    box = None if raw_box is None else parse_box(raw_box)
+    if args.box is not None:
+        box: str | None = parse_box(args.box)
+    else:
+        raw_env_box = env.get(ENV_BOX, "")
+        box = parse_box(raw_env_box) if raw_env_box.strip() else None
     email = _from_sources(args.email_file, ENV_EMAIL, env, "email")
     password = _from_sources(args.password_file, ENV_PASSWORD, env, "password")
     if email is not None:
         email = _non_empty(email.strip(), "email")
     if password is not None:
         password = _non_empty(password, "password")
-    if box is None or email is None or password is None:
+    if email is None or password is None:
         if not terminal.interactive:
             raise UsageError(NOT_INTERACTIVE)
     asked = False
-    if box is None:
-        asked = True
-        box = parse_box(terminal.ask("Box host (for example mybox.wodbuster.com): "))
     if email is None:
         asked = True
         email = _non_empty(terminal.ask("Email: ").strip(), "email")

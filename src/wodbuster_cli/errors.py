@@ -25,6 +25,10 @@ class ConfigError(BookingError):
     code = "config_error"
 
 
+class BoxNotFound(ConfigError):
+    code = "box_not_found"
+
+
 class UsageError(BookingError):
     code = "usage_error"
 

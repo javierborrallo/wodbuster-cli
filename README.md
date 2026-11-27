@@ -32,7 +32,8 @@ wodbuster auth login --web    # opens a page on your machine
 wodbuster auth status         # shows the saved session, sends no request
 ```
 
-You sign in with your box host (for example `mybox.wodbuster.com`), email and password. Google and
+You sign in with your email and password; the CLI detects your box automatically and asks for it only if
+detection doesn't find a single box (or you can pass `--box HOST`, for example `mybox.wodbuster.com`). Google and
 Microsoft sign-in aren't supported. WodBuster limits failed logins, so `auth login` tries once and stops.
 
 You can type the password yourself so the agent doesn't have to see it, but an agent running commands as you

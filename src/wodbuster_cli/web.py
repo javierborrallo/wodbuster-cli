@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 from .credentials import Credentials
-from .errors import BookingError, ConfigError, LoginRejected, LoginTimeout
+from .errors import BookingError, BoxNotFound, ConfigError, LoginRejected, LoginTimeout
 from .login import parse_box
 
 BIND_HOST = "127.0.0.1"
@@ -96,8 +96,8 @@ def _form_html(
         f"<p>{escape(FORM_NOTICE)}</p>"
         f"{notice_html}"
         f'<form method="post" action="{escape(action_path, quote=True)}">'
-        '<label>Box host <input type="text" name="box" '
-        f'value="{escape(box, quote=True)}" placeholder="mybox.wodbuster.com" required></label>'
+        '<label>Box host (optional &mdash; leave blank to detect automatically) <input type="text" name="box" '
+        f'value="{escape(box, quote=True)}" placeholder="mybox.wodbuster.com"></label>'
         '<label>Email <input type="email" name="email" '
         f'value="{escape(email, quote=True)}" required></label>'
         '<label>Password <input type="password" name="password" required></label>'
@@ -110,6 +110,11 @@ def _form_html(
 def _result_html(error: BaseException | None) -> str:
     if error is None:
         message = "Logged in"
+    elif isinstance(error, BoxNotFound):
+        message = (
+            "Login failed: box_not_found. "
+            "Could not detect your box automatically; run auth login --web again and enter your box host."
+        )
     elif isinstance(error, BookingError):
         message = f"Login failed: {error.code}"
         if isinstance(error, LoginRejected) and error.attempts_left is not None:
@@ -329,8 +334,13 @@ class _Handler(BaseHTTPRequestHandler):
         password = fields.get("password", [""])[0]
         remember = _parse_remember(fields)
         email = raw_email.strip()
-        box = _valid_box(raw_box)
-        if box is None or not email or password == "":
+        if raw_box.strip() == "":
+            box: str | None = None
+            box_ok = True
+        else:
+            box = _valid_box(raw_box)
+            box_ok = box is not None
+        if not box_ok or not email or password == "":
             self._send_html(
                 200,
                 _form_html(
@@ -338,7 +348,7 @@ class _Handler(BaseHTTPRequestHandler):
                     box=raw_box,
                     email=raw_email,
                     remember=remember,
-                    notice="Enter a valid box host, email and password.",
+                    notice="Enter a valid box host (or leave it blank), email and password.",
                 ),
             )
             return

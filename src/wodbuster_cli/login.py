@@ -13,6 +13,7 @@ from .client import WodBusterClient, silence_http_loggers
 from .errors import (
     Blocked,
     BookingError,
+    BoxNotFound,
     ConfigError,
     LoginRejected,
     SessionExpired,
@@ -23,7 +24,9 @@ from .session import Session, make_session
 from .store import SavedSession
 
 LOGIN_URL = "https://wodbuster.com/account/login.aspx"
+ROADTOBOX_URL = "https://wodbuster.com/account/roadtobox.aspx"
 RESERVAS_PATH = "/athlete/reservas.aspx"
+RESERVED_HOSTS = frozenset({"wodbuster.com", "www.wodbuster.com", "my.wodbuster.com"})
 PREFIX = "ctl00$ctl00$body$body$"
 EMAIL_FIELD = f"{PREFIX}CtlLogin$IoEmail"
 PASSWORD_FIELD = f"{PREFIX}CtlLogin$IoPassword"
@@ -38,13 +41,6 @@ LABEL_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", re.ASCII)
 BOX_HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.wodbuster\.com", re.ASCII)
 ATTEMPTS_PATTERN = re.compile(r"te quedan (\d{1,3}) intentos", re.ASCII | re.IGNORECASE)
 IDU_TOKEN_PATTERN = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])", re.ASCII)
-
-
-@dataclass(frozen=True)
-class Endpoints:
-    login_url: str
-    base_url_for: Callable[[str], str]
-    allowed: Callable[[str], bool]
 
 
 def is_platform_url(url: str) -> bool:
@@ -82,12 +78,40 @@ def parse_box(raw: str) -> str:
     if value.endswith("/"):
         value = value[:-1]
     value = value.lower()
-    if not BOX_HOST_PATTERN.fullmatch(value):
+    if value in RESERVED_HOSTS or not BOX_HOST_PATTERN.fullmatch(value):
         raise ConfigError("box host is not valid")
     return value
 
 
-PLATFORM = Endpoints(LOGIN_URL, lambda box: f"https://{box}", is_platform_url)
+def platform_box_from_url(url: str) -> str | None:
+    """Return the normalised box host of an allowed platform URL, or None for non-box hosts."""
+    if not is_platform_url(url):
+        return None
+    host = urlsplit(url).hostname
+    if host is None or host in RESERVED_HOSTS:
+        return None
+    try:
+        return parse_box(host)
+    except ConfigError:
+        return None
+
+
+@dataclass(frozen=True)
+class Endpoints:
+    login_url: str
+    base_url_for: Callable[[str], str]
+    allowed: Callable[[str], bool]
+    roadtobox_url: str = ROADTOBOX_URL
+    box_from_url: Callable[[str], str | None] = platform_box_from_url
+
+
+PLATFORM = Endpoints(
+    LOGIN_URL,
+    lambda box: f"https://{box}",
+    is_platform_url,
+    ROADTOBOX_URL,
+    platform_box_from_url,
+)
 
 
 @dataclass
@@ -365,8 +389,52 @@ def _authenticate(
     return cookie
 
 
+def _resolve_box_url(raw_box: str, endpoints: Endpoints, *, from_server: bool = False) -> str:
+    """Validate a box host from any source and return its allowed base URL."""
+    try:
+        host = parse_box(raw_box)
+    except ConfigError as exc:
+        if from_server:
+            raise UnexpectedResponse("detected box host is not valid") from None
+        raise exc
+    base_url = endpoints.base_url_for(host)
+    if not endpoints.allowed(base_url):
+        if from_server:
+            raise UnexpectedResponse("detected box URL is not allowed")
+        raise ConfigError("endpoint URL is not allowed")
+    return base_url
+
+
+def _detect_box(client: httpx.Client, endpoints: Endpoints) -> tuple[str | None, tuple[str, datetime | None]]:
+    """Query roadtobox.aspx once without following redirects and return (box_host_or_None, cookie)."""
+    response = _perform(lambda: client.get(endpoints.roadtobox_url))
+    _check_challenge(response)
+    cookie = _wbauth_cookie(client)
+    if cookie is None:
+        raise UnexpectedResponse("login session cookie missing after box detection")
+    if response.status_code in REDIRECT_CODES:
+        location = response.headers.get("location", "")
+        if not location:
+            raise UnexpectedResponse("redirect without location")
+        target = urljoin(str(response.url), location)
+        if not endpoints.allowed(target):
+            raise UnexpectedResponse("redirect target is not allowed")
+        if urlsplit(target).path.lower() == urlsplit(endpoints.login_url).path.lower():
+            raise UnexpectedResponse("unexpected login redirect while detecting box")
+        return endpoints.box_from_url(target), cookie
+    if response.status_code == 200:
+        media = _media_type(response)
+        if media and media != "text/html":
+            raise UnexpectedResponse("unexpected response media type")
+        parsed = _parse_page(_decode_html(response))
+        if _has_password_field(parsed.forms):
+            raise UnexpectedResponse("unexpected login page while detecting box")
+        return None, cookie
+    raise UnexpectedResponse(f"unexpected response: status {response.status_code}")
+
+
 def login(
-    box: str,
+    box: str | None,
     email: str,
     password: str,
     remember: bool,
@@ -374,15 +442,17 @@ def login(
     today: date,
     endpoints: Endpoints = PLATFORM,
     timeout: float = 20.0,
+    ask_box: Callable[[], str] | None = None,
 ) -> SavedSession:
     """Log in with the platform form and return a verified SavedSession."""
-    host = parse_box(box)
+    base_url = None if box is None else _resolve_box_url(box, endpoints, from_server=False)
     if not isinstance(email, str) or not email.strip():
         raise ConfigError("email is missing or empty")
     if not isinstance(password, str) or password == "":
         raise ConfigError("password is missing or empty")
-    base_url = endpoints.base_url_for(host)
-    if not endpoints.allowed(endpoints.login_url) or not endpoints.allowed(base_url):
+    if not endpoints.allowed(endpoints.login_url):
+        raise ConfigError("endpoint URL is not allowed")
+    if base_url is None and not endpoints.allowed(endpoints.roadtobox_url):
         raise ConfigError("endpoint URL is not allowed")
 
     silence_http_loggers()
@@ -393,6 +463,16 @@ def login(
         headers={"User-Agent": "booking-client/0.1"},
     ) as client:
         auth, expires = _authenticate(client, email, password, remember, endpoints)
+        if base_url is None:
+            detected, (auth, expires) = _detect_box(client, endpoints)
+            if detected is not None:
+                base_url = _resolve_box_url(detected, endpoints, from_server=True)
+            elif ask_box is not None:
+                base_url = _resolve_box_url(ask_box(), endpoints, from_server=False)
+            else:
+                raise BoxNotFound(
+                    "Could not detect your box automatically. Run auth login again with --box HOST or WODBUSTER_BOX."
+                )
         reservas_url = f"{base_url}{RESERVAS_PATH}"
         reservas_page = _send_step(client, "GET", reservas_url, endpoints.allowed)
         idu = _extract_idu(_decode_html(reservas_page))

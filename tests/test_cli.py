@@ -448,18 +448,20 @@ def test_auth_login_prompts(tmp_path, platform, monkeypatch):
     monkeypatch.setattr("builtins.input", stray)
     monkeypatch.setattr(getpass, "getpass", stray)
     env = {"XDG_CONFIG_HOME": str(tmp_path / "cfg")}
-    stdin = TtyIO(f"{BOX}\n{EMAIL}\n{PASSWORD}\n\n")
+    stdin = TtyIO(f"{EMAIL}\n{PASSWORD}\n\n")
     out, err = io.StringIO(), TtyIO()
     code = cli.main(["auth", "login"], env, out, err, stdin, real_now,
                     endpoints=platform.login_endpoints())
     assert code == 0 and one_json(out.getvalue())["logged_in"] is True
     prompts = err.getvalue()
-    for word in ("Box", "Email", "Password", "Remember"):
+    for word in ("Email", "Password", "Remember"):
         assert word in prompts
+    assert "Box" not in prompts
     assert PASSWORD not in prompts and PASSWORD not in out.getvalue()
     assert stdin.read() == ""
     assert platform.login_posts[0][PASSWORD_FIELD] == PASSWORD
     assert platform.login_posts[1]["ctl00$ctl00$body$body$CtlConfiar$dispositivo"] == "CtlSeguro"
+    assert platform.used_boxes == ["stubbox.wodbuster.com"]
 
 
 def test_auth_login_not_interactive(tmp_path, platform):

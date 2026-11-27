@@ -58,9 +58,9 @@ def test_precedence_option_over_environment_over_terminal(tmp_path):
     got = collect(namespace(), env, terminal)
     assert got == Credentials("env.wodbuster.com", "env@example.test", "env-pass", True)
     assert terminal.prompts == [] and terminal.hidden_prompts == []
-    terminal = FakeTerminal([BOX, EMAIL, PASSWORD, "y"])
+    terminal = FakeTerminal([EMAIL, PASSWORD, "y"])
     got = collect(namespace(), {}, terminal)
-    assert got == Credentials(BOX, EMAIL, PASSWORD, True)
+    assert got == Credentials(None, EMAIL, PASSWORD, True)
 
 
 def test_precedence_is_per_value(tmp_path):
@@ -137,12 +137,12 @@ def test_empty_file_is_error(tmp_path, option):
 
 def test_empty_variable_counts_as_unset():
     env = {"WODBUSTER_BOX": "", "WODBUSTER_EMAIL": "", "WODBUSTER_PASSWORD": ""}
-    terminal = FakeTerminal([BOX, EMAIL, PASSWORD, ""])
+    terminal = FakeTerminal([EMAIL, PASSWORD, ""])
     got = collect(namespace(), env, terminal)
-    assert got == Credentials(BOX, EMAIL, PASSWORD, True)
+    assert got == Credentials(None, EMAIL, PASSWORD, True)
 
 
-@pytest.mark.parametrize("answers", [["", EMAIL, PASSWORD], [BOX, "", PASSWORD], [BOX, EMAIL, ""]])
+@pytest.mark.parametrize("answers", [["", PASSWORD], [EMAIL, ""]])
 def test_empty_answer_is_error(answers):
     with pytest.raises(ConfigError):
         collect(namespace(), {}, FakeTerminal(answers))
@@ -169,20 +169,20 @@ def test_not_interactive_with_all_values(tmp_path):
     ("n", False), ("no", False), ("N", False), ("NO", False), ("No", False),
 ])
 def test_remember_answer(answer, expected):
-    terminal = FakeTerminal([BOX, EMAIL, PASSWORD, answer])
+    terminal = FakeTerminal([EMAIL, PASSWORD, answer])
     assert collect(namespace(), {}, terminal).remember is expected
-    assert len(terminal.prompts) == 3
+    assert len(terminal.prompts) == 2
 
 
 def test_remember_asks_again():
-    terminal = FakeTerminal([BOX, EMAIL, PASSWORD, "maybe", "yep", "n"])
+    terminal = FakeTerminal([EMAIL, PASSWORD, "maybe", "yep", "n"])
     assert collect(namespace(), {}, terminal).remember is False
-    assert len(terminal.prompts) == 5
+    assert len(terminal.prompts) == 4
 
 
 def test_remember_end_of_input():
     with pytest.raises(ConfigError):
-        collect(namespace(), {}, FakeTerminal([BOX, EMAIL, PASSWORD]))
+        collect(namespace(), {}, FakeTerminal([EMAIL, PASSWORD]))
 
 
 def test_remember_not_asked_without_prompt():
@@ -193,23 +193,17 @@ def test_remember_not_asked_without_prompt():
 
 
 def test_no_remember_wins():
-    terminal = FakeTerminal([BOX, EMAIL, PASSWORD])
+    terminal = FakeTerminal([EMAIL, PASSWORD])
     assert collect(namespace(no_remember=True), {}, terminal).remember is False
-    assert len(terminal.prompts) == 2
+    assert len(terminal.prompts) == 1
 
 
-@pytest.mark.parametrize("box", ["", "demo.example.test", "wodbuster.com", "a.b.wodbuster.com"])
-def test_bad_box_before_password(box):
-    terminal = FakeTerminal([box, EMAIL, PASSWORD])
-    with pytest.raises(ConfigError):
-        collect(namespace(), {}, terminal)
-    assert terminal.hidden_prompts == []
-
-
-def test_bad_box_option_before_prompts():
+@pytest.mark.parametrize("box", ["", "   ", "demo.example.test", "wodbuster.com", "www.wodbuster.com",
+                                 "my.wodbuster.com", "a.b.wodbuster.com"])
+def test_bad_box_option_before_prompts(box):
     terminal = FakeTerminal([EMAIL, PASSWORD])
     with pytest.raises(ConfigError):
-        collect(namespace(box="demo.example.test"), {}, terminal)
+        collect(namespace(box=box), {}, terminal)
     assert terminal.prompts == [] and terminal.hidden_prompts == []
 
 

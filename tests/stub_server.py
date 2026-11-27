@@ -24,6 +24,7 @@ from wodbuster_cli.session import Session
 
 HANDLERS_PATH = "/athlete/handlers/"
 LOGIN_PATH = "/account/login.aspx"
+ROADTOBOX_PATH = "/account/roadtobox.aspx"
 REMEMBER_PATH = "/account/remember.aspx"
 LOAD = "LoadClass"
 BOOK = "Calendario_Inscribir"
@@ -78,6 +79,20 @@ class LoginMode(StrEnum):
     REPEATED_IDU = "repeated_idu"
     BAD_LOADCLASS = "bad_loadclass"
     SESSION_COOKIE = "session_cookie"
+
+
+class RoadToBoxMode(StrEnum):
+    OK = "ok"
+    SCHEME_RELATIVE = "scheme_relative"
+    NON_BOX_REDIRECT = "non_box_redirect"
+    CHOOSER_200 = "chooser_200"
+    LOGIN_200 = "login_200"
+    LOGIN_REDIRECT = "login_redirect"
+    REDIRECT_AWAY = "redirect_away"
+    MISSING_LOCATION = "missing_location"
+    CHALLENGE = "challenge"
+    SERVER_ERROR = "server_error"
+    ROTATE_COOKIE = "rotate_cookie"
 
 
 def _ticks(day: date) -> int:
@@ -168,6 +183,10 @@ class StubServer:
         self._day_raw_data: dict[int, Any] = {}
         self.requests: list[str] = []
         self.login_mode = LoginMode.OK
+        self.roadtobox_mode = RoadToBoxMode.OK
+        self.roadtobox_box = "stubbox"
+        self.rotated_auth = "r" * 40
+        self.used_boxes: list[str] = []
         self.login_posts: list[dict[str, str]] = []
         self.login_requests: list[tuple[str, str]] = []
         self.login_headers: list[dict[str, str]] = []
@@ -201,7 +220,19 @@ class StubServer:
                 and url_port == port
             )
 
-        return Endpoints(f"{base}{LOGIN_PATH}", lambda _box: base, allowed)
+        def base_url_for(box: str) -> str:
+            with self._lock:
+                self.used_boxes.append(box)
+            return base
+
+        def box_from_url(url: str) -> str | None:
+            parts = urlsplit(url)
+            segments = [s for s in parts.path.split("/") if s]
+            if len(segments) >= 2 and segments[0] == "box":
+                return f"{segments[1]}.wodbuster.com"
+            return None
+
+        return Endpoints(f"{base}{LOGIN_PATH}", base_url_for, allowed, f"{base}{ROADTOBOX_PATH}", box_from_url)
 
     def __enter__(self) -> "StubServer":
         self._stop.clear()
@@ -551,6 +582,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._record_login_request("GET", parts.path)
             self._get_login()
             return
+        if parts.path == ROADTOBOX_PATH:
+            self._record_login_request("GET", parts.path)
+            self._get_roadtobox()
+            return
         if parts.path == REMEMBER_PATH:
             self._record_login_request("GET", parts.path)
             self._send(200, self._remember_html(), HTML_TYPE)
@@ -631,6 +666,53 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, f"<html><body>{stub.stub_page_marker} Maintenance</body></html>", HTML_TYPE)
             return
         self._send(200, self._login_html(), HTML_TYPE)
+
+    def _get_roadtobox(self) -> None:
+        stub = self.server.stub
+        if not self._has_cookie():
+            self._expired()
+            return
+        mode = stub.roadtobox_mode
+        if mode is RoadToBoxMode.CHALLENGE:
+            self._challenge()
+            return
+        if mode is RoadToBoxMode.SERVER_ERROR:
+            self._send(500, "<html><body>Error</body></html>", HTML_TYPE)
+            return
+        if mode is RoadToBoxMode.MISSING_LOCATION:
+            self._send(302, "", HTML_TYPE)
+            return
+        if mode is RoadToBoxMode.REDIRECT_AWAY:
+            self._send(302, "", HTML_TYPE, {"Location": stub.redirect_target})
+            return
+        if mode is RoadToBoxMode.LOGIN_REDIRECT:
+            self._send(302, "", HTML_TYPE, {"Location": LOGIN_PATH})
+            return
+        if mode is RoadToBoxMode.LOGIN_200:
+            self._send(200, self._login_html(), HTML_TYPE)
+            return
+        if mode is RoadToBoxMode.CHOOSER_200:
+            self._send(200, f"<html><body>{stub.stub_page_marker} Choose a box</body></html>", HTML_TYPE)
+            return
+        if mode is RoadToBoxMode.NON_BOX_REDIRECT:
+            self._send(302, "", HTML_TYPE, {"Location": "/account/select.aspx"})
+            return
+        if mode is RoadToBoxMode.SCHEME_RELATIVE:
+            port = self.server.server_address[1]
+            self._send(302, "", HTML_TYPE, {"Location": f"//127.0.0.1:{port}/box/{stub.roadtobox_box}/user"})
+            return
+        if mode is RoadToBoxMode.ROTATE_COOKIE:
+            with stub._lock:
+                stub.session = Session(stub.session.base_url, stub.rotated_auth, stub.session.idu)
+            self._send(
+                302, "", HTML_TYPE,
+                {
+                    "Location": f"/box/{stub.roadtobox_box}/user",
+                    "Set-Cookie": f".WBAuth={stub.rotated_auth}; Path=/; Max-Age={REMEMBER_MAX_AGE}; HttpOnly",
+                },
+            )
+            return
+        self._send(302, "", HTML_TYPE, {"Location": f"/box/{stub.roadtobox_box}/user"})
 
     def _get_reservas(self) -> None:
         stub = self.server.stub

@@ -96,10 +96,11 @@ Cancelling a full class can lose the spot. Ask the person first.
 A late cancel answers late_cancel and changes nothing; ask the person, then run cancel again with --late.
 
 Login choices. A login has limited attempts: ask the person before another one.
-  wodbuster auth login               prompts for box, email and password
+  wodbuster auth login               prompts for email and password; asks for the box only if not detected
   wodbuster auth login --web         run in the background; give the person the URL (10-minute limit)
-  wodbuster auth login --email-file F --password-file F --box HOST
-  Variables WODBUSTER_EMAIL, WODBUSTER_PASSWORD and WODBUSTER_BOX also work.
+  wodbuster auth login --email-file F --password-file F [--box HOST]
+  Variables WODBUSTER_EMAIL and WODBUSTER_PASSWORD (and optional WODBUSTER_BOX) also work.
+  When email and password are supplied without a box, auth login runs a real login and detects the box.
 
 Session: WODBUSTER_BASE_URL, WODBUSTER_WBAUTH and WODBUSTER_IDU together replace
 the session file. WODBUSTER_TZ sets the time zone of "today" (default Europe/Madrid).
@@ -185,7 +186,8 @@ def build_parser(out: TextIO | None) -> argparse.ArgumentParser:
     auth_commands = auth.add_subparsers(dest="auth_command", metavar="AUTH_COMMAND", required=True)
     login = auth_commands.add_parser("login", out=out, help="log in on the terminal or local page and save the session")
     login.add_argument("--web", action="store_true", help="open a local page in the browser")
-    login.add_argument("--box", metavar="HOST", help="box host, for example mybox.wodbuster.com")
+    login.add_argument("--box", metavar="HOST",
+                       help="optional box host, for example mybox.wodbuster.com; detected automatically when omitted")
     login.add_argument("--email-file", metavar="FILE", help="read the email from this file")
     login.add_argument("--password-file", metavar="FILE", help="read the password from this file")
     login.add_argument("--no-remember", action="store_true", help="do not remember this device")
@@ -341,9 +343,10 @@ class _Run:
             return self._web_login(self._prepared_path(), zone)
         collected = credentials.collect(args, self.env, self.terminal)
         path = self._prepared_path()
+        ask_box = (lambda: credentials.ask_box(self.terminal)) if self.terminal.interactive else None
         saved = platform_login.login(
             collected.box, collected.email, collected.password, collected.remember,
-            today=moment.astimezone(zone).date(), endpoints=self.endpoints)
+            today=moment.astimezone(zone).date(), endpoints=self.endpoints, ask_box=ask_box)
         store.save(path, saved)
         return self._report_login(saved, moment)
 
