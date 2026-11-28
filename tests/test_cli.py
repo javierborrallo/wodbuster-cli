@@ -193,21 +193,13 @@ def test_book_first_read_keeps_exit_code(platform, failure, code, name):
     ["book", "2026-11-25", "Wednesday", "25:00", "X"],
     ["book", "2026-11-25", "Wednesday", "17:61", "X"],
     ["book", "2026-11-25", "Wednesday", "17:30"],
-    ["book", "2026-11-25", "Wednesday", "17:30", "X", "--accept-losing-spot"],
-    ["cancel", "2026-11-25", "Wednesday", "17:30", "X", "--accept-losing-spot"],
-    ["auth"], ["auth", "status", "--bad"], ["cancel", "--accept", "2026-11-25"],
+    ["auth"], ["auth", "status", "--bad"],
 ])
 def test_usage(platform, argv):
     code, out, err = run(argv, env_of(platform))
     assert code == 2 and out == ""
     assert error_of(err)["code"] == "usage_error"
     assert platform.requests == []
-
-
-def test_abbreviation_refused(platform):
-    argv = ["cancel", "2026-11-25", "Wednesday", "17:30", "X", "--accept"]
-    code, _, err = run(argv, env_of(platform))
-    assert code == 2 and error_of(err)["code"] == "usage_error"
 
 
 @pytest.mark.parametrize("raised", [KeyboardInterrupt, RuntimeError("SECRET")])
@@ -297,7 +289,7 @@ def test_invalid_choice_not_echoed(argv):
 
 @pytest.mark.parametrize("argv", [
     ["auth", "login", "--web=TOPSECRET"], ["auth", "login", "--no-remember=TOPSECRET"],
-    ["cancel", "--accept-losing-spot=TOPSECRET"], ["--help=TOPSECRET"],
+    ["cancel", "--unknown=TOPSECRET"], ["--help=TOPSECRET"],
     ["auth", "login", "--help=TOPSECRET"], ["auth", "login", "--web=TOPSECRET invalid choice"],
     ["TOPSECRET ignored explicit argument"],
 ])
@@ -598,7 +590,7 @@ class _WatchingErr(io.StringIO):
         return res
 
 
-def _run_web_cli(argv, env, platform, *, now=real_now, web_timeout=5.0, make_out=io.StringIO):
+def _run_web_cli(argv, env, platform, *, make_out=io.StringIO):
     out = make_out()
     err = _WatchingErr()
     opened: list[str] = []
@@ -611,10 +603,10 @@ def _run_web_cli(argv, env, platform, *, now=real_now, web_timeout=5.0, make_out
             out,
             err,
             io.StringIO(""),
-            now,
+            real_now,
             endpoints=platform.login_endpoints(),
             open_url=opened.append,
-            web_timeout=web_timeout,
+            web_timeout=5.0,
         )
         result.append(code)
 

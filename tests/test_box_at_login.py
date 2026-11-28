@@ -10,9 +10,9 @@ import httpx
 import pytest
 
 from stub_server import ROADTOBOX_PATH, RoadToBoxMode
-from wodbuster_cli import cli, store, web
+from wodbuster_cli import cli, store
 from wodbuster_cli import login as platform_login
-from wodbuster_cli.credentials import Credentials, ask_box
+from wodbuster_cli.credentials import ask_box
 from wodbuster_cli.errors import Blocked, BoxNotFound, ConfigError, UnexpectedResponse
 from wodbuster_cli.login import PLATFORM, parse_box, platform_box_from_url
 from wodbuster_cli.session import Session

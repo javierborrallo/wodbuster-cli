@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from stub_server import LOAD, Failure, LoginMode, StubServer
+from stub_server import LOAD, Failure, LoginMode
 from wodbuster_cli.errors import (
     Blocked,
     ConfigError,
@@ -84,14 +84,13 @@ class _MiniServer:
         self.thread.join()
 
 
-def _login_form_html(action="/account/login.aspx", submit_value="Sign in", extra_hidden=""):
+def _login_form_html(action="/account/login.aspx"):
     return (
         f'<html><body><form method="post" action="{action}">'
         f'<input type="hidden" name="login_token" value="tok-login-1">'
-        f"{extra_hidden}"
         f'<input type="text" name="{PREFIX}CtlLogin$IoEmail">'
         f'<input type="password" name="{PREFIX}CtlLogin$IoPassword">'
-        f'<input type="submit" name="{PREFIX}CtlLogin$CtlAceptar" value="{submit_value}">'
+        f'<input type="submit" name="{PREFIX}CtlLogin$CtlAceptar" value="Sign in">'
         f"</form></body></html>"
     ).encode()
 
@@ -425,8 +424,6 @@ def test_bad_wbauth_value_is_unexpected():
                 return (200, {"Content-Type": "text/html", "Set-Cookie": cookies}, b"<html>ok</html>")
             if method == "GET" and path == RESERVAS_PATH:
                 return (200, {"Content-Type": "text/html"}, f"<html>{idu}</html>".encode())
-            if method == "GET" and path.startswith("/athlete/handlers/LoadClass.ashx"):
-                return (200, {"Content-Type": "text/json"}, b'{"ToDay": 1795564800, "Data": []}')
             return (404, {}, b"")
         return handler
 

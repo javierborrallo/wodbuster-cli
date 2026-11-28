@@ -20,7 +20,7 @@ from .errors import (
     UnexpectedResponse,
     Unreachable,
 )
-from .session import Session, make_session
+from .session import make_session
 from .store import SavedSession
 
 LOGIN_URL = "https://wodbuster.com/account/login.aspx"
@@ -49,7 +49,6 @@ def is_platform_url(url: str) -> bool:
         return False
     if any(ord(c) <= 0x20 or ord(c) == 0x7F or c.isspace() or c == "\\" for c in url):
         return False
-    parsed = None
     try:
         parsed = urlsplit(url)
     except ValueError:
@@ -198,14 +197,11 @@ def _parse_page(html: str) -> _PageParser:
 
 def _decode_html(response: httpx.Response) -> str:
     encoding = response.encoding or "utf-8"
-    bad_codec = False
     try:
         return response.content.decode(encoding, errors="replace")
     except LookupError:
-        bad_codec = True
-    if bad_codec:
-        return response.content.decode("utf-8", errors="replace")
-    return ""
+        pass
+    return response.content.decode("utf-8", errors="replace")
 
 
 def _media_type(response: httpx.Response) -> str:
@@ -477,7 +473,6 @@ def login(
         reservas_page = _send_step(client, "GET", reservas_url, endpoints.allowed)
         idu = _extract_idu(_decode_html(reservas_page))
 
-    session: Session | None = None
     try:
         session = make_session(base_url, auth, idu)
     except ConfigError:

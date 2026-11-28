@@ -286,7 +286,6 @@ class _Handler(BaseHTTPRequestHandler):
         if media != FORM_MEDIA_TYPE:
             self._send_text(415, "unsupported media type")
             return None
-        raw_body: bytes | None = None
         try:
             raw_body = self.rfile.read(length) if length else b""
         except OSError:
@@ -294,7 +293,6 @@ class _Handler(BaseHTTPRequestHandler):
         if raw_body is None or len(raw_body) != length:
             self._send_text(400, "incomplete body")
             return None
-        body_text: str | None = None
         try:
             body_text = raw_body.decode("utf-8")
         except UnicodeDecodeError:
@@ -321,7 +319,6 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.state.is_closed():
             self._send_text(410, "gone")
             return
-        fields: dict[str, list[str]] | None = None
         try:
             fields = parse_qs(body_text, keep_blank_values=True, errors="strict")
         except ValueError:

@@ -47,10 +47,6 @@ def board(board_id, name, text="<p>WOD</p>"):
     return {"IdPizarra": str(board_id), "Nombre": name, "Descripcion": text}
 
 
-def wods_json(body):
-    return body["wods"]
-
-
 # --- CLI parsing ---
 
 
@@ -91,10 +87,10 @@ def test_bad_date(platform):
 # --- wod DATE --activity ---
 
 
-def day_with_boards(platform, day=TOMORROW):
-    platform.add_class(day, time(9, 0), "Board Sport", board_id=1)
-    platform.add_class(day, time(10, 0), "Free Training", board_id=2)
-    platform.set_day_wods(day, [board(1, "Board A", "<p>AMRAP 12</p>"), board(2, "Board B"),
+def day_with_boards(platform):
+    platform.add_class(TOMORROW, time(9, 0), "Board Sport", board_id=1)
+    platform.add_class(TOMORROW, time(10, 0), "Free Training", board_id=2)
+    platform.set_day_wods(TOMORROW, [board(1, "Board A", "<p>AMRAP 12</p>"), board(2, "Board B"),
                                 board(3, "Board Orphan")])
 
 

@@ -30,9 +30,6 @@ class BookingService:
     def __init__(self, client: WodBusterClient) -> None:
         self._client = client
 
-    def list_classes(self, day: date) -> tuple[GymClass, ...]:
-        return self._client.load_day(day)
-
     def list_day(self, day: date) -> Day:
         return self._client.load_day_opening(day)
 

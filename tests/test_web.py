@@ -1,4 +1,3 @@
-import os
 import queue
 import socket
 import subprocess
@@ -13,7 +12,7 @@ import pytest
 
 from wodbuster_cli import web
 from wodbuster_cli.credentials import Credentials
-from wodbuster_cli.errors import BookingError, ConfigError, LoginRejected, LoginTimeout
+from wodbuster_cli.errors import LoginRejected, LoginTimeout
 
 BOX = "demo.wodbuster.com"
 EMAIL = "member@example.test"
@@ -100,15 +99,10 @@ def _raw_http(host: str, port: int, request_bytes: bytes) -> tuple[int, dict[str
     return status, headers, body
 
 
-def _post_form(url: str, data: dict[str, str], *, origin: str | None = None, headers: dict[str, str] | None = None):
-    default_origin, _ = _origin_and_host(url)
-    send_headers = {} if headers is None else dict(headers)
-    if origin is not None:
-        send_headers["Origin"] = origin
-    elif "Origin" not in send_headers:
-        send_headers["Origin"] = default_origin
+def _post_form(url: str, data: dict[str, str]):
+    origin, _ = _origin_and_host(url)
     with httpx.Client(trust_env=False, timeout=5.0) as client:
-        return client.post(url, data=data, headers=send_headers)
+        return client.post(url, data=data, headers={"Origin": origin})
 
 
 def test_success():
@@ -287,7 +281,7 @@ def test_one_submission():
 
 
 def test_claim_allows_one_submission(monkeypatch):
-    # Both requests pass the first check, so only try_claim can refuse the second.
+    # The first closed check passes for both requests.
     monkeypatch.setattr(web._State, "is_closed", lambda self: False)
     entered = threading.Event()
     release = threading.Event()

@@ -175,12 +175,10 @@ class ClaudeRunner:
         *,
         effort: str | None = "medium",
         max_budget_usd: float = DEFAULT_CLAUDE_BUDGET_USD,
-        use_bwrap: bool = True,
     ) -> None:
         self.model = model
         self.effort = effort
         self.max_budget_usd = max_budget_usd
-        self.use_bwrap = use_bwrap
 
     def version(self) -> str:
         binary = shutil.which("claude") or "claude"
@@ -224,7 +222,7 @@ class ClaudeRunner:
         cmd.append(prompt)
 
         home = Path.home()
-        if self.use_bwrap and shutil.which("bwrap") is not None:
+        if shutil.which("bwrap") is not None:
             argv = _bwrap_prefix(
                 workdir=workdir,
                 runtime_dir=runtime_dir,
@@ -349,13 +347,10 @@ class MockRunner:
     def __init__(
         self,
         handler: Callable[[str, Path, Mapping[str, str]], RunResult],
-        *,
-        model: str = "mock-1",
-        effort: str | None = None,
     ) -> None:
         self._handler = handler
-        self.model = model
-        self.effort = effort
+        self.model = "mock-1"
+        self.effort = None
 
     def version(self) -> str:
         return "mock-0"

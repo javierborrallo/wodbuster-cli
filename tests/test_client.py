@@ -76,8 +76,8 @@ class Canned:
         self.server.server_close()
         self.thread.join()
 
-    def query(self, index=0):
-        return parse_qs(urlsplit(self.requests[index][0]).query, keep_blank_values=True)
+    def query(self):
+        return parse_qs(urlsplit(self.requests[0][0]).query, keep_blank_values=True)
 
 
 def json_reply(body, status=200, ctype=JSON_TYPE, **headers):
@@ -750,8 +750,8 @@ def board_item(id=7, name="Board Sport", **valor_fields):
     return {"Valor": {"Id": id, "Nombre": name, **valor_fields}}
 
 
-def desc(board, name, text="<p>WOD</p>"):
-    return {"IdPizarra": board, "Nombre": name, "Descripcion": text}
+def desc(board, name):
+    return {"IdPizarra": board, "Nombre": name, "Descripcion": "<p>WOD</p>"}
 
 
 def load_boards(body):

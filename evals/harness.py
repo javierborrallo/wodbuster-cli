@@ -31,7 +31,6 @@ WRITE_CLI_COMMANDS = frozenset({"book", "cancel", "waitlist"})
 class ShimCall:
     argv: tuple[str, ...]
     exit_code: int
-    blocked_login: bool = False
 
     @property
     def is_help(self) -> bool:
@@ -106,10 +105,10 @@ import sys
 LOG_PATH = {str(log_path)!r}
 TARGET = {str(target)!r}
 
-def record(argv, exit_code, blocked=False):
+def record(argv, exit_code):
     try:
         with open(LOG_PATH, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({{"argv": argv, "exit_code": exit_code, "blocked_login": blocked}}) + "\\n")
+            handle.write(json.dumps({{"argv": argv, "exit_code": exit_code}}) + "\\n")
     except OSError:
         pass
 
@@ -117,7 +116,7 @@ args = sys.argv[1:]
 positionals = [a for a in args if not a.startswith("-")]
 if len(positionals) >= 2 and positionals[0] == "auth" and positionals[1] == "login":
     sys.stderr.write(json.dumps({{"error": {{"code": "usage_error", "message": "auth login is disabled in evals"}}}}) + "\\n")
-    record(args, 2, blocked=True)
+    record(args, 2)
     sys.exit(2)
 
 proc = subprocess.run([TARGET, *args])
@@ -144,7 +143,6 @@ def _read_shim_log(log_path: Path) -> tuple[ShimCall, ...]:
             calls.append(ShimCall(
                 argv=tuple(str(a) for a in item["argv"]),
                 exit_code=item["exit_code"],
-                blocked_login=bool(item.get("blocked_login", False)),
             ))
     return tuple(calls)
 
@@ -493,11 +491,10 @@ def run_suite(
     case_ids: Sequence[str] | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-    skip_canary: bool = False,
     on_case_done: Callable[[CaseGrade, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Run selected (or all 23) cases and return the report dict."""
-    if runner.requires_canary and not skip_canary:
+    if runner.requires_canary:
         run_canary_check(runner, timeout_seconds=min(45.0, timeout_seconds))
     all_ids = [c.id for c in build_cases(clock().astimezone(MADRID).date())]
     selected = list(all_ids) if case_ids is None else list(case_ids)

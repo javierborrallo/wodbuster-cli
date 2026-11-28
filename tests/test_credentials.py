@@ -159,7 +159,7 @@ def test_not_interactive():
     assert terminal.prompts == [] and terminal.hidden_prompts == []
 
 
-def test_not_interactive_with_all_values(tmp_path):
+def test_not_interactive_with_all_values():
     env = {"WODBUSTER_BOX": BOX, "WODBUSTER_EMAIL": EMAIL, "WODBUSTER_PASSWORD": PASSWORD}
     assert collect(namespace(), env, FakeTerminal(interactive=False)).remember is True
 

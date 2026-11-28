@@ -96,7 +96,7 @@ def test_load_day_opening_ignores_countdown_when_tipo_no_clases_non_empty(platfo
     assert loaded.opens_in is None
 
 
-# --- Isolation (F1): invalid SegundosHastaPublicacion must not break other paths ---
+# --- An invalid SegundosHastaPublicacion does not break other commands ---
 
 
 def test_invalid_countdown_does_not_break_auth_login(platform):
@@ -230,7 +230,7 @@ def test_cli_list_subsecond_ceiling_and_custom_tz(platform):
 
 
 def test_cli_list_dst_spring_forward_in_madrid(platform):
-    # 2026-03-29 01:00 UTC is when Europe/Madrid springs forward from +01:00 to +02:00.
+    # At 2026-03-29 01:00 UTC, Europe/Madrid changes from +01:00 to +02:00.
     before_dst = datetime(2026, 3, 28, 22, 0, 0, tzinfo=UTC)  # 2026-03-28T23:00:00+01:00
     platform.set_day_opening(date(2026, 3, 30), 18000.0)  # +5 hours -> 03:00 UTC = 05:00+02:00
     code, out, _ = run_cli(["list", "2026-03-30"], env_of(platform), now=lambda: before_dst)

@@ -188,8 +188,7 @@ def test_cli_unknown_join_exits_5(platform):
     assert code == 5 and one_json(out)["outcome"] == "unknown"
 
 
-@pytest.mark.parametrize("argv", [["waitlist"], ["waitlist", "join"], ["waitlist", "wait", *JOIN_ARGS[2:]],
-                                  [*JOIN_ARGS, "--accept-losing-spot"]])
+@pytest.mark.parametrize("argv", [["waitlist"], ["waitlist", "join"], ["waitlist", "wait", *JOIN_ARGS[2:]]])
 def test_cli_waitlist_usage(platform, argv):
     code, out, _ = run_cli(argv, env_of(platform))
     assert code == 2 and out == "" and platform.requests == []

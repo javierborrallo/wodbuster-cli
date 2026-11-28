@@ -305,14 +305,6 @@ def test_first_read_errors_propagate(platform, action, failure, error):
     assert platform.write_count == 0
 
 
-def test_list_classes(platform):
-    platform.add_class(DAY, AT, "CrossFit")
-    platform.add_class(DAY, time(9, 0), "Hyrox")
-    with WodBusterClient(platform.session) as client:
-        listed = BookingService(client).list_classes(DAY)
-    assert [c.activity for c in listed] == ["Hyrox", "CrossFit"]
-
-
 # Late cancel.
 
 

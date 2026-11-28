@@ -66,8 +66,8 @@ def test_repeated_id(platform):
                         Booking(class_id, DAY, time(13, 30), True))
 
 
-def day_item(body, key="Reservas"):
-    return body[key][0]
+def day_item(body):
+    return body["Reservas"][0]
 
 
 def class_item(body, key="Reservas"):

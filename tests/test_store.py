@@ -170,10 +170,6 @@ def test_path_without_home(env):
     assert exc.value.__context__ is None
 
 
-def file_env(path):
-    return {"XDG_CONFIG_HOME": str(path.parent.parent)}
-
-
 def test_environment_wins(tmp_path):
     env = {**VALUES, "XDG_CONFIG_HOME": str(tmp_path / "missing")}
     got = store.resolve(env, now=NOW)

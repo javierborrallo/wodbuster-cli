@@ -3,7 +3,7 @@ import pytest
 from wodbuster_cli.errors import (
     BookingError, Blocked, ConfigError, SessionExpired, UnexpectedResponse, Unreachable,
 )
-from wodbuster_cli.session import Session, load_session, make_session
+from wodbuster_cli.session import load_session, make_session
 
 IDU = "a" * 32
 AUTH = "b" * 40

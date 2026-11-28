@@ -40,7 +40,6 @@ def _base_url(raw: str, label: str) -> str:
         raw = raw[:-1]
     if URL_FORBIDDEN.search(raw):
         raise bad
-    parts = None
     try:
         parts = urlsplit(raw)
         host = parts.hostname

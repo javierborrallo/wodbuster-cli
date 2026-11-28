@@ -21,7 +21,7 @@ from .errors import (
 )
 from .login import PLATFORM, Endpoints
 from .matching import normalise
-from .models import WEEKDAYS, Action, BookedWod, GymClass, ListedBooking, Outcome, Result, Wod
+from .models import WEEKDAYS, BookedWod, GymClass, ListedBooking, Outcome, Result, Wod
 from .service import BookingService
 
 ENV_TZ = "WODBUSTER_TZ"
@@ -316,7 +316,6 @@ def _exit_of_error(error: BookingError) -> int:
 
 def _zone(env: Mapping[str, str]) -> ZoneInfo:
     name = env.get(ENV_TZ, "") or DEFAULT_TZ
-    zone = None
     try:
         zone = ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
