@@ -36,7 +36,7 @@ FORM_NOTICE = (
 
 
 def open_browser(url: str) -> None:
-    """Open the login URL in the desktop browser when a display is present."""
+    """Open the login URL in the desktop browser on macOS, or on Linux with a display."""
     command: list[str] | None = None
     if sys.platform.startswith("linux"):
         if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):

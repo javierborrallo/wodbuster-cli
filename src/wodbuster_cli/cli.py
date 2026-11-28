@@ -47,6 +47,7 @@ EXIT_OF_ERROR: dict[type[BookingError], int] = {
     Blocked: EXIT_PLATFORM,
     Unreachable: EXIT_PLATFORM,
     UnexpectedResponse: EXIT_PLATFORM,
+    BookingError: EXIT_PLATFORM,
 }
 
 DESCRIPTION = """\
@@ -113,7 +114,7 @@ the session file. WODBUSTER_TZ sets the time zone of "today" (default Europe/Mad
 
 
 class _Stop(Exception):
-    """Raised by the parser to end the run with a status."""
+    """The parser raises it to end the run with a status."""
 
     def __init__(self, status: int) -> None:
         super().__init__(status)
@@ -308,10 +309,7 @@ def _exit_of_result(result: Result) -> int:
 
 
 def _exit_of_error(error: BookingError) -> int:
-    for kind, status in EXIT_OF_ERROR.items():
-        if isinstance(error, kind):
-            return status
-    return EXIT_PLATFORM
+    return next(status for kind, status in EXIT_OF_ERROR.items() if isinstance(error, kind))
 
 
 def _zone(env: Mapping[str, str]) -> ZoneInfo:

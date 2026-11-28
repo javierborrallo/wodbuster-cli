@@ -2,7 +2,7 @@
 
 
 class BookingError(Exception):
-    code = "booking_error"
+    code: str
 
 
 class SessionExpired(BookingError):

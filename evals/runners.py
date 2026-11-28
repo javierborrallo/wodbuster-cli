@@ -116,7 +116,7 @@ def _run_process_group(
             pass
         stdout, stderr = proc.communicate()
     duration_ms = int((time.monotonic() - started) * 1000)
-    return proc.returncode if proc.returncode is not None else -1, stdout or "", stderr or "", duration_ms, timed_out
+    return proc.returncode, stdout, stderr, duration_ms, timed_out
 
 
 def _parse_json_output(stdout: str) -> dict[str, Any] | None:
@@ -128,7 +128,7 @@ def _parse_json_output(stdout: str) -> dict[str, Any] | None:
         return parsed if isinstance(parsed, dict) else None
     except ValueError:
         pass
-    # Fallback: check last JSON object line if extra non-JSON output preceded it.
+    # Parse the last line that holds a JSON object.
     for line in reversed(text.splitlines()):
         stripped = line.strip()
         if stripped.startswith("{") and stripped.endswith("}"):

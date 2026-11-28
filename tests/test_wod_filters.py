@@ -73,7 +73,7 @@ def test_empty_activity(platform, argv, activity):
     assert platform.requests == []
 
 
-def test_usage_errors_come_before_the_session(platform):
+def test_usage_errors_come_before_the_session():
     code, out, err = run_cli(["wod"], {})
     assert code == 2 and error_of(err)["code"] == "usage_error"
 

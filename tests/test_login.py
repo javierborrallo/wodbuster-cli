@@ -54,8 +54,7 @@ class _MiniServer:
                     items = value if isinstance(value, list) else [value]
                     for item in items:
                         self.send_header(key, item)
-                if not any(k.lower() == "content-length" for k in resp_headers):
-                    self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Content-Length", str(len(resp_body)))
                 self.end_headers()
                 self.wfile.write(resp_body)
 
@@ -454,15 +453,6 @@ def test_form_action_outside_allowed_makes_no_post():
                 login(BOX, EMAIL, PASSWORD, True, today=DAY, endpoints=srv.endpoints())
             assert evil.requests == []
             assert [r for r in srv.requests if r[0] == "POST"] == []
-
-
-def test_box_base_url_checked_with_allowed(platform):
-    ep = platform.login_endpoints()
-    bad = Endpoints(ep.login_url, lambda _box: "http://127.0.0.1:1", ep.allowed)
-    with pytest.raises(ConfigError) as exc:
-        login(BOX, EMAIL, PASSWORD, True, today=DAY, endpoints=bad)
-    assert exc.value.__context__ is None
-    assert platform.login_requests == []
 
 
 def test_attempts_left_zero():

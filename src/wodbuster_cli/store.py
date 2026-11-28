@@ -94,8 +94,6 @@ def _prepare_dir(directory: Path) -> str | None:
 
 def save(path: Path, saved: SavedSession) -> None:
     """Write the session file atomically with mode 0600 in a directory with mode 0700."""
-    if saved.expires is not None and saved.expires.utcoffset() is None:
-        raise ConfigError("the expiry has no time zone")
     prepare(path)
     problem = _write(path, saved)
     if problem is not None:

@@ -1,4 +1,4 @@
-"""HTTP client for the platform handlers. The only module that sends requests."""
+"""HTTP client for the platform handlers."""
 
 import json
 import logging
@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from .errors import Blocked, SessionExpired, UnexpectedResponse, Unreachable
+from .errors import Blocked, BookingError, SessionExpired, UnexpectedResponse, Unreachable
 from .models import Action, Booking, BoardClass, Day, DayBoards, DayWods, GymClass, Services, Wod
 from .session import Session
 from .wod import extract_wod_content
@@ -120,8 +120,6 @@ def _parse_opens_in(body: dict[str, Any], *, is_empty: bool) -> float | None:
         return None
     if type(raw) not in (int, float):
         raise _reject()
-    if type(raw) is float and not math.isfinite(raw):
-        raise _reject()
     if raw > MAX_OPENS_IN_SECONDS:
         raise _reject()
     if raw <= 0 or not is_empty:
@@ -215,7 +213,7 @@ class WodBusterClient:
         body, data = self._checked_day(day)
         activities_by_board = self._board_activities(data)
         raw_entries = self._parse_clases_desc(body.get("ClasesDesc"))
-        wods = tuple(self._wod(entry, activities_by_board) for entry in raw_entries)
+        wods = tuple(self._wod(entry, activities_by_board)[1] for entry in raw_entries)
         return DayWods(wods, _parse_opens_in(body, is_empty=(not data and not wods)))
 
     def load_day_boards(self, day: date) -> DayBoards:
@@ -225,8 +223,8 @@ class WodBusterClient:
         classes = self._board_classes(data)
         grouped: dict[str, list[Wod]] = {}
         for entry in self._parse_clases_desc(body.get("ClasesDesc")):
-            wod = self._wod(entry, activities_by_board)
-            grouped.setdefault(_board_id(entry["IdPizarra"]) or "", []).append(wod)
+            bid, wod = self._wod(entry, activities_by_board)
+            grouped.setdefault(bid, []).append(wod)
         return DayBoards(classes, tuple((bid, tuple(wods)) for bid, wods in grouped.items()))
 
     @staticmethod
@@ -250,11 +248,7 @@ class WodBusterClient:
         if class_id in seen:
             raise _reject()
         seen.add(class_id)
-        raw_board = valor.get("IdPizarra")
-        board_id = None if raw_board is None else _board_id(raw_board)
-        if raw_board is not None and board_id is None:
-            raise _reject()
-        return BoardClass(class_id, at, valor["Nombre"], board_id)
+        return BoardClass(class_id, at, valor["Nombre"], _board_id(valor.get("IdPizarra")))
 
     @staticmethod
     def _board_activities(data: list[Any]) -> dict[str, list[str]]:
@@ -301,7 +295,8 @@ class WodBusterClient:
         raise _reject()
 
     @staticmethod
-    def _wod(entry: Any, by_board: dict[str, list[str]]) -> Wod:
+    def _wod(entry: Any, by_board: dict[str, list[str]]) -> tuple[str, Wod]:
+        """Return the board id of an entry and its Wod."""
         if not isinstance(entry, dict):
             raise _reject()
         bid = _board_id(entry.get("IdPizarra"))
@@ -322,7 +317,7 @@ class WodBusterClient:
         else:
             raise _reject()
         text, images, links = extract_wod_content(desc)
-        return Wod(tuple(by_board.get(bid, ())), board, text, images, links)
+        return bid, Wod(tuple(by_board.get(bid, ())), board, text, images, links)
 
     def read_services(self) -> Services:
         """Read the bookings, the waits and the credits of the platform window."""
@@ -342,7 +337,7 @@ class WodBusterClient:
     def _credits(value: Any) -> int | None:
         if type(value) not in (int, float):
             return None
-        if type(value) is float and (not math.isfinite(value) or value != math.floor(value)):
+        if type(value) is float and value != math.floor(value):
             return None
         return int(value)
 
@@ -425,21 +420,15 @@ class WodBusterClient:
 
     def _get_path(self, path: str, params: dict[str, str]) -> Any:
         url = f"{self._base_url}{path}"
-        response = None
-        failure: type[Exception] | None = None
-        kind = ""
         try:
             response = self._http.get(url, params=params)
         except httpx.DecodingError:
-            failure = UnexpectedResponse
+            failure: BookingError = UnexpectedResponse("response body cannot be decoded")
         except (httpx.HTTPError, httpx.InvalidURL, RuntimeError) as error:
-            failure = Unreachable
-            kind = type(error).__name__
-        if failure is UnexpectedResponse:
-            raise UnexpectedResponse("response body cannot be decoded")
-        if failure is Unreachable or response is None:
-            raise Unreachable(f"platform is unreachable ({kind})" if kind else "platform is unreachable")
-        return self._read(response)
+            failure = Unreachable(f"platform is unreachable ({type(error).__name__})")
+        else:
+            return self._read(response)
+        raise failure
 
     def _read(self, response: httpx.Response) -> Any:
         status = response.status_code

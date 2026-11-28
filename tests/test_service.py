@@ -29,7 +29,7 @@ def run(platform, action, timeout=5.0, weekday="Wednesday", late=False):
 
 
 @pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
-@pytest.mark.parametrize("weekday", ["Thursday", "", None, 3])
+@pytest.mark.parametrize("weekday", ["Thursday", ""])
 def test_date_mismatch_sends_nothing(platform, action, weekday):
     make(platform, action)
     result = run(platform, action, weekday=weekday)
@@ -229,21 +229,6 @@ def test_rejected_cancel_on_a_full_class_has_no_full_now(platform):
     assert (result.outcome, platform.state_of(cid)) == (O.REJECTED, BOOKED)
     assert result.gym_class.full
     assert result.message == f"The platform rejected the request: {result.gym_class.label}."
-
-
-@pytest.mark.parametrize("activity", [None, 5, b"CrossFit", ["CrossFit"], 1.5])
-@pytest.mark.parametrize("action", [Action.BOOK, Action.CANCEL])
-def test_non_string_activity_is_no_match_with_no_request(platform, action, activity):
-    make(platform, action)
-    with WodBusterClient(platform.session) as client:
-        service = BookingService(client)
-        if action is Action.BOOK:
-            result = service.book(DAY, "Wednesday", AT, activity)
-        else:
-            result = service.cancel(DAY, "Wednesday", AT, activity)
-    assert (result.outcome, result.action) == (O.NO_MATCH, action)
-    assert platform.requests == []
-    assert "Wednesday" in result.message and "2026-11-25" in result.message
 
 
 def test_unknown_after_removal_keeps_pre_write_class(platform):

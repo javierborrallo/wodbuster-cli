@@ -633,7 +633,7 @@ def test_web_login(tmp_path, platform):
         )
         assert page.status_code == 200
         assert "Logged in" in page.text
-        # Session is saved before the result page says "Logged in".
+        # The session file exists before the result page says "Logged in".
         path = store.session_path(env)
         assert path.exists()
         assert stat.S_IMODE(path.stat().st_mode) == 0o600

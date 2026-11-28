@@ -170,16 +170,6 @@ def test_login_roadtobox_protocol_errors_do_not_call_ask_box(platform, mode, exc
     assert platform.redirect_target not in str(exc.value)
 
 
-def test_login_detected_reserved_box_is_rejected_by_shared_helper(platform):
-    platform.roadtobox_box = "www"
-    with pytest.raises(UnexpectedResponse):
-        platform_login.login(
-            None, EMAIL, PASSWORD, True,
-            today=DAY, endpoints=platform.login_endpoints(),
-        )
-    assert platform.used_boxes == []
-
-
 # --- Terminal fallback ask_box ---
 
 

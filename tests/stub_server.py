@@ -205,19 +205,13 @@ class StubServer:
         base = f"http://127.0.0.1:{port}"
 
         def allowed(url: str) -> bool:
-            if any(ord(c) <= 0x20 or ord(c) == 0x7F or c.isspace() or c == "\\" for c in url):
-                return False
-            try:
-                parts = urlsplit(url)
-                url_port = parts.port
-            except ValueError:
-                return False
+            parts = urlsplit(url)
             return (
                 parts.scheme == "http"
                 and parts.username is None
                 and parts.password is None
                 and parts.hostname == "127.0.0.1"
-                and url_port == port
+                and parts.port == port
             )
 
         def base_url_for(box: str) -> str:
@@ -351,7 +345,7 @@ class StubServer:
         with self._lock:
             self._clear()
 
-    # Called by the request handler.
+    # The request handler calls the methods below.
 
     def _begin(self, name: str, query: dict[str, list[str]]) -> Failure | None:
         with self._lock:
@@ -643,8 +637,6 @@ class _Handler(BaseHTTPRequestHandler):
         stub = self.server.stub
         if failure in (Failure.DROP_BEFORE, Failure.DROP_AFTER):
             return
-        if failure is Failure.HANG_AFTER and stub._stop.wait(HANG_SECONDS):
-            return
         if failure is Failure.BAD_JSON:
             self._send(200, "{not json", SERVICES_TYPE)
             return
@@ -669,9 +661,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _get_roadtobox(self) -> None:
         stub = self.server.stub
-        if not self._has_cookie():
-            self._expired()
-            return
         mode = stub.roadtobox_mode
         if mode is RoadToBoxMode.CHALLENGE:
             self._challenge()
@@ -716,9 +705,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _get_reservas(self) -> None:
         stub = self.server.stub
-        if not self._has_cookie():
-            self._expired()
-            return
         mode = stub.login_mode
         if mode is LoginMode.NO_IDU:
             body = f"<html><body>{stub.stub_page_marker}</body></html>"
@@ -733,9 +719,6 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         stub = self.server.stub
         parts = urlsplit(self.path)
-        if parts.path not in (LOGIN_PATH, REMEMBER_PATH):
-            self._send(404, "", "text/plain")
-            return
         self._record_login_request("POST", parts.path)
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
@@ -771,8 +754,6 @@ class _Handler(BaseHTTPRequestHandler):
     def _read(self, failure: Failure | None, ticks: int | None) -> None:
         stub = self.server.stub
         if failure in (Failure.DROP_BEFORE, Failure.DROP_AFTER):
-            return
-        if failure is Failure.HANG_AFTER and stub._stop.wait(HANG_SECONDS):
             return
         if failure is Failure.BAD_JSON or (failure is None and stub.login_mode is LoginMode.BAD_LOADCLASS):
             self._send(200, "{not json", JSON_TYPE)

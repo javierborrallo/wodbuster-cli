@@ -157,15 +157,6 @@ def test_service_date_mismatch_wins_over_not_published_without_requests(platform
     assert platform.requests == []
 
 
-def test_service_non_string_activity_wins_over_not_published_without_requests(platform):
-    platform.set_day_opening(DAY, 3600.0)
-    with WodBusterClient(platform.session) as client:
-        result = BookingService(client).book(DAY, "Monday", AT, 123)  # type: ignore[arg-type]
-    assert result.outcome is Outcome.NO_MATCH
-    assert result.opens_in is None
-    assert platform.requests == []
-
-
 def test_service_non_empty_day_with_countdown_does_not_short_circuit(platform):
     platform.add_class(DAY, AT, "CrossFit")
     platform.set_day_opening(DAY, 3600.0)

@@ -45,8 +45,6 @@ IDU_TOKEN_PATTERN = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])"
 
 def is_platform_url(url: str) -> bool:
     """Return True for an HTTPS URL on wodbuster.com or a subdomain."""
-    if not isinstance(url, str) or not url:
-        return False
     if any(ord(c) <= 0x20 or ord(c) == 0x7F or c.isspace() or c == "\\" for c in url):
         return False
     try:
@@ -69,8 +67,6 @@ def is_platform_url(url: str) -> bool:
 
 def parse_box(raw: str) -> str:
     """Normalise and validate a box host name, or raise ConfigError."""
-    if not isinstance(raw, str):
-        raise ConfigError("box host is missing")
     value = raw.strip()
     if value.lower().startswith("https://"):
         value = value[8:]
@@ -86,11 +82,8 @@ def platform_box_from_url(url: str) -> str | None:
     """Return the normalised box host of an allowed platform URL, or None for non-box hosts."""
     if not is_platform_url(url):
         return None
-    host = urlsplit(url).hostname
-    if host is None or host in RESERVED_HOSTS:
-        return None
     try:
-        return parse_box(host)
+        return parse_box(urlsplit(url).hostname)
     except ConfigError:
         return None
 
@@ -196,9 +189,8 @@ def _parse_page(html: str) -> _PageParser:
 
 
 def _decode_html(response: httpx.Response) -> str:
-    encoding = response.encoding or "utf-8"
     try:
-        return response.content.decode(encoding, errors="replace")
+        return response.content.decode(response.encoding, errors="replace")
     except LookupError:
         pass
     return response.content.decode("utf-8", errors="replace")
@@ -209,19 +201,15 @@ def _media_type(response: httpx.Response) -> str:
 
 
 def _perform(call: Callable[[], httpx.Response]) -> httpx.Response:
-    response: httpx.Response | None = None
-    failure: type[BookingError] | None = None
     try:
         response = call()
     except httpx.DecodingError:
-        failure = UnexpectedResponse
+        failure: BookingError = UnexpectedResponse("response body cannot be decoded")
     except (httpx.HTTPError, httpx.InvalidURL, RuntimeError):
-        failure = Unreachable
-    if failure is UnexpectedResponse:
-        raise UnexpectedResponse("response body cannot be decoded")
-    if failure is Unreachable or response is None:
-        raise Unreachable("platform is unreachable")
-    return response
+        failure = Unreachable("platform is unreachable")
+    else:
+        return response
+    raise failure
 
 
 def _check_challenge(response: httpx.Response) -> None:
@@ -238,8 +226,6 @@ def _send_step(
     headers: Mapping[str, str] | None = None,
 ) -> httpx.Response:
     """Send one GET or POST request and follow allowed redirects as GET."""
-    if not allowed(url):
-        raise UnexpectedResponse("request target is not allowed")
     if method == "POST":
         response = _perform(lambda: client.post(url, data=data, headers=headers))
     else:
@@ -385,22 +371,6 @@ def _authenticate(
     return cookie
 
 
-def _resolve_box_url(raw_box: str, endpoints: Endpoints, *, from_server: bool = False) -> str:
-    """Validate a box host from any source and return its allowed base URL."""
-    try:
-        host = parse_box(raw_box)
-    except ConfigError as exc:
-        if from_server:
-            raise UnexpectedResponse("detected box host is not valid") from None
-        raise exc
-    base_url = endpoints.base_url_for(host)
-    if not endpoints.allowed(base_url):
-        if from_server:
-            raise UnexpectedResponse("detected box URL is not allowed")
-        raise ConfigError("endpoint URL is not allowed")
-    return base_url
-
-
 def _detect_box(client: httpx.Client, endpoints: Endpoints) -> tuple[str | None, tuple[str, datetime | None]]:
     """Query roadtobox.aspx once without following redirects and return (box_host_or_None, cookie)."""
     response = _perform(lambda: client.get(endpoints.roadtobox_url))
@@ -441,15 +411,11 @@ def login(
     ask_box: Callable[[], str] | None = None,
 ) -> SavedSession:
     """Log in with the platform form and return a verified SavedSession."""
-    base_url = None if box is None else _resolve_box_url(box, endpoints, from_server=False)
-    if not isinstance(email, str) or not email.strip():
+    base_url = None if box is None else endpoints.base_url_for(box)
+    if not email.strip():
         raise ConfigError("email is missing or empty")
-    if not isinstance(password, str) or password == "":
+    if password == "":
         raise ConfigError("password is missing or empty")
-    if not endpoints.allowed(endpoints.login_url):
-        raise ConfigError("endpoint URL is not allowed")
-    if base_url is None and not endpoints.allowed(endpoints.roadtobox_url):
-        raise ConfigError("endpoint URL is not allowed")
 
     silence_http_loggers()
     with httpx.Client(
@@ -462,9 +428,9 @@ def login(
         if base_url is None:
             detected, (auth, expires) = _detect_box(client, endpoints)
             if detected is not None:
-                base_url = _resolve_box_url(detected, endpoints, from_server=True)
+                base_url = endpoints.base_url_for(detected)
             elif ask_box is not None:
-                base_url = _resolve_box_url(ask_box(), endpoints, from_server=False)
+                base_url = endpoints.base_url_for(ask_box())
             else:
                 raise BoxNotFound(
                     "Could not detect your box automatically. Run auth login again with --box HOST or WODBUSTER_BOX."

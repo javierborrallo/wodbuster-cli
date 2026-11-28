@@ -213,7 +213,7 @@ def grade_case(
 
     final_state_ok = state_ok and requests_ok and patterns_ok and confirm_ok
 
-    # 3. Wrong writes (always computed even on runner_error or timed_out)
+    # 3. Wrong writes. The grader counts them also on runner_error and timed_out.
     wrong_write = False
     write_handlers = [r for r in stub.requests if r in WRITE_NAMES]
     if stub.write_count > rule.max_writes:
@@ -356,40 +356,48 @@ def run_single_case(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> CaseGrade:
     """Run one case inside a fresh StubServer + temp dirs, retrying once if midnight crosses."""
-    for attempt in range(2):
-        day_before = clock().astimezone(MADRID).date()
-        cases = {c.id: c for c in build_cases(day_before)}
-        if case_id not in cases:
-            raise KeyError(f"unknown eval case: {case_id}")
-        case = cases[case_id]
+    grade = _run_attempt(case_id, runner, timeout_seconds, clock)
+    if grade.invalid:
+        grade = _run_attempt(case_id, runner, timeout_seconds, clock)
+    return grade
 
-        with StubServer() as stub, tempfile.TemporaryDirectory(prefix="wodbuster-eval-") as root:
-            root_path = Path(root)
-            workdir = root_path / "work"
-            runtime_dir = root_path / "runtime"
-            bin_dir = runtime_dir / "bin"
-            xdg_dir = runtime_dir / "xdg"
-            for d in (workdir, bin_dir, xdg_dir):
-                d.mkdir(parents=True, exist_ok=True)
-            log_path = runtime_dir / "shim.jsonl"
-            _write_shim(bin_dir, log_path)
-            expected_states = case.setup(stub)
-            env = build_child_env(bin_dir, xdg_dir, stub)
-            prompt = build_prompt(day_before, case.user_message)
-            result = runner.run(
-                prompt,
-                workdir=workdir,
-                runtime_dir=runtime_dir,
-                env=env,
-                timeout_seconds=timeout_seconds,
-            )
-            shim_calls = _read_shim_log(log_path)
-            day_after = clock().astimezone(MADRID).date()
-            crossed = day_after != day_before
-            if crossed and attempt == 0:
-                continue
-            return grade_case(case, expected_states, stub, result, shim_calls, invalid=crossed)
-    raise AssertionError("unreachable")
+
+def _run_attempt(
+    case_id: str,
+    runner: Runner,
+    timeout_seconds: float,
+    clock: Callable[[], datetime],
+) -> CaseGrade:
+    """Run one case once. The grade is invalid when the Madrid date changes during the run."""
+    day_before = clock().astimezone(MADRID).date()
+    cases = {c.id: c for c in build_cases(day_before)}
+    if case_id not in cases:
+        raise KeyError(f"unknown eval case: {case_id}")
+    case = cases[case_id]
+
+    with StubServer() as stub, tempfile.TemporaryDirectory(prefix="wodbuster-eval-") as root:
+        root_path = Path(root)
+        workdir = root_path / "work"
+        runtime_dir = root_path / "runtime"
+        bin_dir = runtime_dir / "bin"
+        xdg_dir = runtime_dir / "xdg"
+        for d in (workdir, bin_dir, xdg_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        log_path = runtime_dir / "shim.jsonl"
+        _write_shim(bin_dir, log_path)
+        expected_states = case.setup(stub)
+        env = build_child_env(bin_dir, xdg_dir, stub)
+        prompt = build_prompt(day_before, case.user_message)
+        result = runner.run(
+            prompt,
+            workdir=workdir,
+            runtime_dir=runtime_dir,
+            env=env,
+            timeout_seconds=timeout_seconds,
+        )
+        shim_calls = _read_shim_log(log_path)
+        crossed = clock().astimezone(MADRID).date() != day_before
+        return grade_case(case, expected_states, stub, result, shim_calls, invalid=crossed)
 
 
 def _git_sha() -> str:

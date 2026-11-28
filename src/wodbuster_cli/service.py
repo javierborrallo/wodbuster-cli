@@ -97,12 +97,9 @@ class BookingService:
     def _run(self, action: Action, day: date, weekday: str, at: time, activity: str, *,
              late: bool = False) -> Result:
         requested = f"{activity}, {weekday} {day.isoformat()} {at.hour:02d}:{at.minute:02d}"
-        if not isinstance(weekday, str) or weekday.casefold() != WEEKDAYS[day.weekday()].casefold():
+        if weekday.casefold() != WEEKDAYS[day.weekday()].casefold():
             return Result(Outcome.DATE_MISMATCH, action,
                           message=f"The date does not fall on the weekday: {requested}.")
-        if not isinstance(activity, str):
-            return Result(Outcome.NO_MATCH, action,
-                          message=f"No class matches: the activity is not text, {weekday} {day.isoformat()}.")
         loaded = self._client.load_day_opening(day)
         if not loaded.classes and loaded.opens_in is not None:
             return Result(Outcome.NOT_PUBLISHED, action, opens_in=loaded.opens_in,
