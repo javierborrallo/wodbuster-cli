@@ -21,7 +21,7 @@ You need Linux (macOS is untested; Windows is not supported), Python 3.12 or lat
 [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv tool install git+<repository URL>
+uv tool install git+https://github.com/javierborrallo/wodbuster-cli
 wodbuster --help
 ```
 
