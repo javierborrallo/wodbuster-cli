@@ -12,8 +12,8 @@ wodbuster list 2026-12-02
 wodbuster book 2026-12-02 Wednesday 18:00 crossfit
 ```
 
-`book` checks that 2 December is a Wednesday and looks for one CrossFit class at 18:00. If zero or several
-match, it books nothing and returns the candidate classes in `alternatives`.
+`book` checks that 2 December is a Wednesday and looks for one CrossFit class at 18:00. If none or more than
+one match, it books nothing and returns the candidate classes in `alternatives`.
 
 ## Install
 
@@ -33,8 +33,8 @@ wodbuster auth login --web    # starts a local form (prints the URL to stderr, 1
 wodbuster auth status         # shows the saved session without sending a request
 ```
 
-You sign in with your email and password. The CLI detects your box automatically and asks for it only if it
-cannot find a unique box, or you can pass `--box HOST` (for example, `mybox.wodbuster.com`). Google and
+You sign in with your email and password. The CLI detects your box and asks for it only if it cannot
+find a single one. To skip detection, pass `--box HOST` (for example, `mybox.wodbuster.com`). Google and
 Microsoft sign-in are not supported. WodBuster limits failed logins, so `auth login` tries once and stops.
 
 For non-interactive use, pass `--email-file` and `--password-file`, or set `WODBUSTER_EMAIL` and
@@ -112,11 +112,12 @@ and `book`, `cancel`, and `waitlist` return `not_published` (exit 1) with the sa
 `book`, `cancel`, and `waitlist` check exact class names first, then fall back to matching without accents,
 case, or symbols, so `crossfit` finds `CrossFit+` and `hyrox` finds `Hyrox-`.
 
-- **Full classes:** after cancelling a full class, `message` warns that you may not get the spot back.
-  `--help` tells agents to ask you before cancelling one.
-- **Late cancellations:** if your gym's cancellation deadline has passed, `cancel` leaves your booking intact
-  and returns `late_cancel` (exit 1). Run `cancel --late` to cancel anyway. At gyms with a late-cancel
-  penalty, the class counts as attended and uses a credit.
+After you cancel a full class, `message` warns that you may not get the spot back. `--help` tells agents to
+ask you before cancelling one.
+
+If your gym's cancellation deadline has passed, `cancel` leaves your booking intact and returns `late_cancel`
+(exit 1). Run `cancel --late` to cancel anyway. At gyms with a late-cancel penalty, the class counts as
+attended and uses a credit.
 
 ## Waiting list
 
@@ -266,9 +267,10 @@ Check your gym's rules before you use it.
 
 ## Evals
 
-`evals/` runs 23 single-turn scenarios against a local stub server to test how coding agents use the CLI from
-`wodbuster --help` and JSON outputs. Across 6 models (Claude and Antigravity), agents passed 135/138 runs
-with 0 wrong writes. See [evals/README.md](evals/README.md) for the results table and how to run the suite.
+`evals/` runs 23 single-turn scenarios against a local stub server to test how agents use the CLI from
+`wodbuster --help` and JSON outputs. On 27 November 2026, across 6 Claude and Gemini models, agents passed
+135/138 runs with 0 wrong writes. See [evals/README.md](evals/README.md) for the results table and how to run
+the suite.
 
 ## Development
 
